@@ -16,7 +16,7 @@ from django_dramatiq_postgres.models import TaskState
 from rest_framework.test import APIClient, APITestCase
 
 from authentik.core.models import User
-from authentik.core.tests.utils import create_test_user
+from authentik.core.tests.utils import create_test_admin_user, create_test_user
 from authentik.lib.generators import generate_id
 from authentik.lib.utils.reflection import class_to_path
 from authentik.providers.scim.api.providers import SCIMProviderViewSet
@@ -37,10 +37,9 @@ class TestAgent131SyncObject(APITestCase):
         )
         self.victim = create_test_user()
         self.permless = create_test_user()
-        self.superuser = create_test_user()
-        self.superuser.is_superuser = True
-        self.superuser.is_staff = True
-        self.superuser.save(update_fields=["is_superuser", "is_staff"])
+        # authentik User.is_superuser is a cached_property derived from superuser-group
+        # membership (is_staff likewise a read-only property); use the stock helper.
+        self.superuser = create_test_admin_user()
         self.fake_task = Task.objects.create(actor_name="agent131.fake", state=TaskState.DONE)
         self.url = f"/api/v3/providers/scim/{self.provider.pk}/sync/object/"
 
