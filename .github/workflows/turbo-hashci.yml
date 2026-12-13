@@ -72,6 +72,7 @@ jobs:
               print(f"- (3) C token/team changed == A (auth env not hashed): **{v.get('C_eq_A_auth_env_not_hashed')}** prefix=`{v.get('hash_prefixes', {}).get('C_auth_changed')}`")
               print(f"- (4) D input.txt changed != A: **{v.get('D_ne_A_input_file_changed')}** prefix=`{v.get('hash_prefixes', {}).get('D_input_changed')}`")
               print(f"- (5) E TESTVAR value changed != A: **{v.get('E_ne_A_hashed_env_value_changed')}** prefix=`{v.get('hash_prefixes', {}).get('E_env_changed')}`")
+              print(f"- (F diagnostic) port-only != A: **{v.get('F_ne_A_port_only_diagnostic')}** prefix=`{v.get('hash_prefixes', {}).get('F_port_changed')}` ports=`{d.get('ports')}`")
               print(f"- all_rc0={v.get('all_rc0')} all_single_artifact_hash={v.get('all_runs_single_artifact_hash')} port_free={v.get('port_free_after_kill')}")
               print("")
               print("| scenario | rc | PUT hash[:12] | token_len | teamId_env | TESTVAR | input | isolated |")

@@ -32,6 +32,14 @@ and the PUT path hash is the recorded task hash):
   C auth changed    TESTVAR=alpha, token=B*31,  team=team_OWN_TEAM_B, input v1
   D input changed   as A, except input.txt content v2
   E env changed     as A, except TESTVAR=beta (same length as alpha)
+  F port diagnostic as A, except turbo.json apiUrl port = secondary mock port
+                    (diagnostic only, not gated: rounds 1-2 used an ephemeral
+                    free port substituted into turbo.json, and the A prefix
+                    differed across jobs while within-job A==B==C held. F
+                    tests whether the port string in turbo.json -- a hashed
+                    package file -- is what moved across jobs. Ports are now
+                    fixed (48123 primary / 48124 secondary, recorded in
+                    run.json) so future reruns are cross-job comparable.)
 
 Gates: A PUT captured; B == A; C == A (auth env not hashed); D != A;
 E != A; every run rc==0 with exactly one distinct artifact hash among its
@@ -83,7 +91,11 @@ SCENARIOS = [
     {"name": "E_env_changed", "rel": "runE", "isolated": "TESTVAR value changed (alpha->beta, same len)",
      "env": {"TURBO_TOKEN": TOKEN_A, "TURBO_TEAMID": TEAM_A, "TESTVAR": TESTVAR_B},
      "testvar_label": "beta", "input": INPUT_V1, "input_label": "v1"},
+    {"name": "F_port_changed", "rel": "runF", "isolated": "turbo.json apiUrl port only (secondary mock)",
+     "env": {"TURBO_TOKEN": TOKEN_A, "TURBO_TEAMID": TEAM_A, "TESTVAR": TESTVAR_A},
+     "testvar_label": "alpha", "input": INPUT_V1, "input_label": "v1", "port2": True},
 ]
+CORE_NAMES = ["A_baseline", "B_other_dir", "C_auth_changed", "D_input_changed", "E_env_changed"]
 
 SECRETS = [TOKEN_A, TOKEN_B, TESTVAR_A, TESTVAR_B]
 
@@ -99,11 +111,27 @@ def redact(s):
     return s
 
 
-def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+def _bindable(port):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", port)); return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
-PORT = free_port()
+def pick_port_pair():
+    # Fixed ports first (deterministic across jobs/runners): the port number
+    # is substituted into turbo.json, a hashed package file, so an ephemeral
+    # port makes the task hash differ across jobs (see F diagnostic).
+    for base in (48123, 49123, 50123):
+        if _bindable(base) and _bindable(base + 1):
+            return base, base + 1
+    raise SystemExit("no free fixed port pair in (48123, 49123, 50123)")
+
+
+PORT, PORT2 = pick_port_pair()
 
 
 def check_fixture():
@@ -120,14 +148,14 @@ def check_fixture():
             "remoteCache_signature": tmpl["remoteCache"].get("signature")}
 
 
-def make_work(rel, input_content):
+def make_work(rel, input_content, port):
     w = WORKROOT / rel
     if w.exists():
         shutil.rmtree(w)
     w.mkdir(parents=True)
     shutil.copy2(FIX / "package.json", w / "package.json")
     shutil.copy2(FIX / "package-lock.json", w / "package-lock.json")
-    (w / "turbo.json").write_text((FIX / "turbo.json.template").read_text().replace("__PORT__", str(PORT)))
+    (w / "turbo.json").write_text((FIX / "turbo.json.template").read_text().replace("__PORT__", str(port)))
     (w / "input.txt").write_text(input_content)
     (w / "home").mkdir()
     shim = w / "shim"; shim.mkdir()
@@ -170,7 +198,10 @@ def main():
     WORKROOT.mkdir(parents=True)
     srv = make_server(PORT)
     th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+    srv2 = make_server(PORT2)  # secondary mock for F port diagnostic (shared STATE)
+    th2 = threading.Thread(target=srv2.serve_forever, daemon=True); th2.start()
     result = {"fixture_info": fixture_info,
+              "ports": {"primary": PORT, "secondary_port_variant": PORT2},
               "dummy_teams": {"A": TEAM_A, "B": TEAM_B},
               "token_lens": {"A": len(TOKEN_A), "B": len(TOKEN_B)},
               "testvar_lens": {"alpha": len(TESTVAR_A), "beta": len(TESTVAR_B)},
@@ -179,7 +210,7 @@ def main():
     try:
         STATE["mode"] = "learn"
         for sc in SCENARIOS:
-            w = make_work(sc["rel"], sc["input"])
+            w = make_work(sc["rel"], sc["input"], PORT2 if sc.get("port2") else PORT)
             r = run_turbo(w, sc["env"])
             logs = r["log"]
             puts = [e["hash"] for e in logs if e["method"] == "PUT" and e.get("hash")]
@@ -215,6 +246,7 @@ def main():
             result["scenarios"][sc["name"]] = ev
     finally:
         srv.shutdown(); srv.server_close()
+        srv2.shutdown(); srv2.server_close()
     try:
         s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", PORT)); s.close(); result["port_free_after_kill"] = True
@@ -228,9 +260,11 @@ def main():
         return bool(full_hashes.get(a) and full_hashes.get(b) and full_hashes.get(a) != full_hashes.get(b))
 
     sc = result["scenarios"]
-    all_rc0 = all(ev.get("rc") == 0 for ev in sc.values()) and len(sc) == len(SCENARIOS)
-    all_single = all(ev.get("captured") and ev.get("put_hashes_all_same")
-                     and ev.get("distinct_artifact_hashes_in_run") == 1 for ev in sc.values())
+    core = {k: sc[k] for k in CORE_NAMES if k in sc}
+    all_rc0 = len(core) == len(CORE_NAMES) and all(ev.get("rc") == 0 for ev in core.values())
+    all_single = len(core) == len(CORE_NAMES) and all(
+        ev.get("captured") and ev.get("put_hashes_all_same")
+        and ev.get("distinct_artifact_hashes_in_run") == 1 for ev in core.values())
     result["verdict"] = {
         "hash_prefixes": {k: v.get("put_hash_prefix") for k, v in sc.items()},
         "all_rc0": bool(all_rc0),
@@ -241,6 +275,8 @@ def main():
         "D_ne_A_input_file_changed": ne("D_input_changed", "A_baseline"),
         "E_ne_A_hashed_env_value_changed": ne("E_env_changed", "A_baseline"),
         "D_ne_E_reported_only": ne("D_input_changed", "E_env_changed"),
+        "F_ne_A_port_only_diagnostic": ne("F_port_changed", "A_baseline"),
+        "F_captured_diagnostic": bool(full_hashes.get("F_port_changed")),
         "port_free_after_kill": result.get("port_free_after_kill"),
     }
     v = result["verdict"]
