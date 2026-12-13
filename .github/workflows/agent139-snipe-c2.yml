@@ -1,0 +1,116 @@
+name: agent139-snipe-c2-verify
+
+# LOCAL OSS AUDIT verification only (agent108 Snipe-IT C2): BulkAssetsController
+# storeCheckout checks canCheckoutTo only on first() asset after filter() drops
+# null-company ids. Reuses agent124 harness. No prod, no secrets in repo/logs.
+on:
+  workflow_dispatch:
+    inputs:
+      snipe_ref:
+        description: "snipe-it ref to check out"
+        required: true
+        default: "0f5e16862deff429218750c3aee8817c80c2a97e"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent139-snipe-c2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+          MYSQL_DATABASE: mysql_testing
+        ports:
+          - 33306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=5
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: "33306"
+      DB_DATABASE: mysql_testing
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      LOG_CHANNEL: single
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout snipe-it
+        uses: actions/checkout@v4
+        with:
+          repository: snipe/snipe-it
+          ref: ${{ inputs.snipe_ref }}
+          path: snipe-src
+          persist-credentials: false
+
+      - name: Drop in agent139 test
+        run: |
+          cp tests-snipe139/Agent139BulkCheckoutC2Test.php snipe-src/tests/Feature/Checkouts/Ui/Agent139BulkCheckoutC2Test.php
+          git -C snipe-src rev-parse HEAD
+
+      - name: Set up PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+          ini-values: memory_limit=1G
+
+      - name: Copy env and install dependencies
+        working-directory: snipe-src
+        run: |
+          cp -v .env.testing.example .env
+          cp -v .env.testing.example .env.testing
+          composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
+
+      - name: Setup Laravel
+        working-directory: snipe-src
+        run: |
+          php artisan key:generate
+          php artisan migrate --force
+          php artisan passport:install --no-interaction
+          chmod -R 777 storage bootstrap/cache
+          chmod 600 storage/oauth-private.key storage/oauth-public.key
+
+      - name: Sanity - upstream bulk asset checkout tests
+        working-directory: snipe-src
+        run: |
+          set -o pipefail
+          php artisan test tests/Feature/Checkouts/Ui/BulkAssetCheckoutTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent139-sanity.log"
+
+      - name: Agent139 bulk checkout C2 test
+        working-directory: snipe-src
+        run: |
+          set -o pipefail
+          php artisan test tests/Feature/Checkouts/Ui/Agent139BulkCheckoutC2Test.php 2>&1 | tee "$GITHUB_WORKSPACE/agent139-test.log"
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## agent139 snipe C2"
+            grep -h "AGENT139_" agent139-test.log agent139-sanity.log snipe-src/storage/logs/*.log 2>/dev/null | head -n 20 || echo "AGENT139_RESULTS not found (test may have failed before printing)"
+            echo "sanity tail:"
+            tail -n 20 agent139-sanity.log 2>/dev/null || true
+            echo "agent139 tail:"
+            tail -n 30 agent139-test.log 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload agent139 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent139-snipe-logs
+          path: |
+            agent139-test.log
+            agent139-sanity.log
+            snipe-src/storage/logs/agent139-results.log
+          if-no-files-found: ignore
+          retention-days: 7
