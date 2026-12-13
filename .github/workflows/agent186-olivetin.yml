@@ -1,0 +1,94 @@
+name: agent186-olivetin-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent186 OLIVETIN-C1, from agent181):
+# ACL matching is bare username/group with no provider dimension
+# (authenticateduser.go:105-107); OAuth2 sessions hardcode
+# Provider:"oauth2" discarding the stored provider
+# (restapi_auth_oauth2.go:636-641). A local-only ACL matchUsernames:[alice]
+# therefore also matches a GitHub OAuth2 user "alice". No prod, no secrets.
+# Mirrors upstream OliveTin/OliveTin@f3f581b service/go.mod (go 1.26.7,
+# actions/setup-go go-version-file per upstream build-and-release.yml)
+# and upstream test entry (service/Makefile unittests: go test ./...
+# from service/; here scoped to ./internal/acl/...).
+on:
+  workflow_dispatch:
+    inputs:
+      olivetin_ref:
+        description: "OliveTin ref to check out"
+        required: true
+        default: "f3f581b4d59c9cd8d30214b00531651aba0fdf30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent186-olivetin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout OliveTin @ ref (into olivetin-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: OliveTin/OliveTin
+          ref: ${{ inputs.olivetin_ref }}
+          path: olivetin-src
+          persist-credentials: false
+
+      - name: Set up Go (per upstream service/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'olivetin-src/service/go.mod'
+          cache: true
+          cache-dependency-path: |
+            olivetin-src/service/go.mod
+            olivetin-src/service/go.sum
+
+      - name: Show upstream ref + Go version
+        working-directory: olivetin-src/service
+        run: |
+          git -C "$GITHUB_WORKSPACE/olivetin-src" rev-parse HEAD
+          go version
+          head -5 go.mod
+
+      - name: Run existing ACL tests (sanity, upstream entry scoped)
+        working-directory: olivetin-src/service
+        run: |
+          set -o pipefail
+          go test ./internal/acl/... -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent186-acl-sanity.log"
+
+      - name: Drop in agent186 C1 test (into olivetin-src checkout only)
+        run: |
+          cp tests-olivetin-c1/acl_agent186_c1_test.go \
+            olivetin-src/service/internal/acl/acl_agent186_c1_test.go
+          git -C olivetin-src status --short | head -20
+
+      - name: Run agent186 C1 test
+        working-directory: olivetin-src/service
+        run: |
+          set -o pipefail
+          go test ./internal/acl/ -run TestAgent186OliveTinC1CrossProviderCollision -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent186-c1.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent186 olivetin C1"
+            grep -h "AGENT186_RESULTS" agent186-c1.log || echo "AGENT186_RESULTS not found (see log)"
+            grep -hE "^(ok|FAIL|--- (PASS|FAIL))" agent186-acl-sanity.log agent186-c1.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent186-olivetin-c1-log
+          path: |
+            agent186-acl-sanity.log
+            agent186-c1.log
+          if-no-files-found: ignore
