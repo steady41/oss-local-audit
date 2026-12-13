@@ -1,0 +1,111 @@
+name: paperless-c1-verify (agent92)
+
+# LOCAL OSS AUDIT verification only (agent88 C1 row 1): Paperless-ngx
+# @ 8afd3d5 (v3.6.0 dev). Grantee-minted share link survival after revoke.
+# No prod instances, no submissions, no secrets in repo/logs; test DB/user
+# passwords are ephemeral in-runner only and never printed by the harness.
+# NOTE on services: upstream ci-backend.yml test job starts NO postgres/
+# redis service (its docker-compose.ci-test.yml is only gotenberg/tika/
+# greenmail/nginx for `live`-marked tests; pytest_env pins locmem cache +
+# in-memory channels and the default test DB). We mirror that: no services.
+on:
+  workflow_dispatch:
+    inputs:
+      paperless_ref:
+        description: "paperless-ngx ref to check out"
+        required: true
+        default: "8afd3d5a56d6e254d46444c28c9fb8ed3e0def40"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paperless-c1-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_LINK_MODE: copy
+  PAPERLESS_CI_TEST: "1"
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout paperless-ngx @ ${{ inputs.paperless_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: paperless-ngx/paperless-ngx
+          ref: ${{ inputs.paperless_ref }}
+          path: paperless-src
+          persist-credentials: false
+
+      - name: Drop in agent92 C1 test (into paperless checkout only)
+        run: |
+          cp tests-paperless-c1/test_agent92_c1.py \
+            paperless-src/src/documents/tests/test_agent92_c1.py
+          git -C paperless-src rev-parse HEAD
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv (upstream DEFAULT_UV_VERSION 0.13.x)
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.x"
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install system dependencies (upstream ci-backend package set)
+        timeout-minutes: 12
+        run: |
+          for attempt in 1 2; do
+            sudo apt-get update -qq && \
+            sudo apt-get install -y -qq unpaper tesseract-ocr ghostscript poppler-utils qpdf && break
+            echo "apt attempt $attempt failed; retrying"
+            sleep 5
+          done
+          sudo apt-get install -y -qq unpaper tesseract-ocr ghostscript poppler-utils qpdf
+
+      - name: Install Python dependencies (upstream way: uv sync testing group)
+        working-directory: paperless-src
+        run: |
+          uv sync --python "3.12" --group testing --frozen
+          uv pip list | head -n 30
+
+      - name: Run sanity tests + agent92 C1 matrix
+        working-directory: paperless-src
+        run: |
+          set -o pipefail
+          uv run --python "3.12" --dev --frozen pytest \
+            -o addopts='' -p no:cacheprovider -s \
+            src/documents/tests/test_agent92_c1.py \
+            src/documents/tests/test_share_link_bundles.py \
+            "src/documents/tests/test_api_documents.py::TestDocumentApi::test_create_share_links" \
+            "src/documents/tests/test_api_documents.py::TestDocumentApi::test_order_share_links_by_document_title" \
+            "src/documents/tests/test_api_documents.py::TestDocumentApi::test_share_links_permissions_aware" \
+            "src/documents/tests/test_api_documents.py::TestDocumentApi::test_create_share_link_requires_view_permission_for_document" \
+            "src/documents/tests/test_views.py::TestViews::test_share_link_views" \
+            "src/documents/tests/test_views.py::TestViews::test_share_link_archive_falls_back_to_original" \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent92-pytest.log"
+
+      - name: Job summary (status codes only)
+        if: always()
+        run: |
+          {
+            echo "## agent92 paperless C1"
+            grep -h "AGENT92_RESULTS" agent92-pytest.log || echo "AGENT92_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent92-pytest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent92-paperless-c1-log
+          path: agent92-pytest.log
+          if-no-files-found: ignore
