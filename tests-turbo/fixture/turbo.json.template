@@ -1,0 +1,21 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "tasks": {
+    "build": {
+      "outputs": [
+        "dist/**"
+      ]
+    },
+    "smoke": {
+      "dependsOn": [
+        "build"
+      ],
+      "outputs": []
+    }
+  },
+  "remoteCache": {
+    "apiUrl": "http://127.0.0.1:__PORT__",
+    "teamId": "team_test",
+    "signature": false
+  }
+}
