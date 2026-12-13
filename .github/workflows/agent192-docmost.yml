@@ -1,0 +1,154 @@
+name: agent192-docmost-c2
+
+# Local OSS audit CI only (agent159 §C2): trashed-page read by a space Reader
+# via /pages/info + /pages/history (no deletedAt check). docmost/docmost@89e7a45
+# (server v0.98.1). Upstream has no test workflow (only release.yml), so
+# mirrors the Dockerfile builder (node:26, pnpm@12.21.0, full frozen
+# install, editor-ext+base-formula+server builds) plus upstream compose
+# services (postgres:18, redis:8). Boots built server (dist/main) on
+# loopback, runs agent166 sanity spec (comment.service.spec), then
+# tests-docmost192 harness. History row DB-seeded locally (collab
+# recorder simulation). Ephemeral in-runner creds only; booleans/status only in output.
+on:
+  workflow_dispatch:
+    inputs:
+      docmost_ref:
+        description: "docmost/docmost ref"
+        required: true
+        default: "89e7a4526e1be08e2d05c1c1ef26d348ce7ed8eb"
+  push:
+    branches: [agent166-docmost]
+    paths:
+      - ".github/workflows/agent192-docmost.yml"
+      - "tests-docmost192/**"
+permissions:
+  contents: read
+concurrency:
+  group: agent192-docmost-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: docmost
+          POSTGRES_USER: docmost
+          POSTGRES_PASSWORD: docmost-ci-throwaway-pw
+        options: >-
+          --health-cmd "pg_isready -U docmost -d docmost"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:8
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+        ports:
+          - 6379:6379
+    env:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: 127.0.0.1
+      APP_URL: http://127.0.0.1:3000
+      APP_SECRET: agent192-ci-throwaway-secret-not-for-production-use
+      DATABASE_URL: postgresql://docmost:docmost-ci-throwaway-pw@127.0.0.1:5432/docmost
+      REDIS_URL: redis://127.0.0.1:6379
+      DISABLE_TELEMETRY: "true"
+      DISABLE_VERSION_CHECK: "true"
+      DISABLE_LINK_PREVIEWS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout docmost @ 89e7a45
+        uses: actions/checkout@v4
+        with:
+          repository: docmost/docmost
+          ref: ${{ inputs.docmost_ref || '89e7a4526e1be08e2d05c1c1ef26d348ce7ed8eb' }}
+          path: docmost-src
+          persist-credentials: false
+      - name: Set up Node 26 (Dockerfile base)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - name: psql client (local DB readback only)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          psql --version
+      - name: pnpm (packageManager pin) + install (frozen, full workspace)
+        working-directory: docmost-src
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.21.0 --activate
+          node --version; pnpm --version
+          git rev-parse HEAD
+          pnpm install --frozen-lockfile 2>&1 | tee "$GITHUB_WORKSPACE/agent192-install.log"
+      - name: Build workspace packages + server
+        working-directory: docmost-src
+        run: |
+          pnpm --filter @docmost/editor-ext build 2>&1 | tee "$GITHUB_WORKSPACE/agent192-build-editor-ext.log"
+          pnpm --filter @docmost/base-formula build 2>&1 | tee "$GITHUB_WORKSPACE/agent192-build-base-formula.log"
+          pnpm --filter server build 2>&1 | tee "$GITHUB_WORKSPACE/agent192-build-server.log"
+          test -f apps/server/dist/main.js && echo "SERVER_BUILD_OK=true"
+      - name: Sanity - agent166 existing comment spec (single file, non-gating)
+        working-directory: docmost-src/apps/server
+        run: |
+          set +e
+          npx jest src/core/comment/comment.service.spec.ts --runInBand --no-coverage > "$GITHUB_WORKSPACE/agent192-sanity-comment.log" 2>&1
+          code=$?
+          tail -n 30 "$GITHUB_WORKSPACE/agent192-sanity-comment.log"
+          if [ "$code" -eq 0 ]; then echo "AGENT192_SANITY_COMMENT_SPEC_PASS=true"; else echo "AGENT192_SANITY_COMMENT_SPEC_PASS=false"; fi
+          exit 0
+      - name: Start server (built dist/main, loopback) + wait health
+        run: |
+          mkdir -p docmost-src/apps/server/data/storage docmost-src/data/storage
+          cd docmost-src/apps/server
+          nohup node dist/main.js > "$GITHUB_WORKSPACE/agent192-server.log" 2>&1 &
+          echo $! > "$GITHUB_WORKSPACE/agent192-server.pid"
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+              echo "SERVER_HEALTH_OK=true attempt=$i"; exit 0
+            fi
+            sleep 3
+          done
+          echo "SERVER_HEALTH_OK=false"
+          tail -n 80 "$GITHUB_WORKSPACE/agent192-server.log"
+          exit 1
+      - name: Run agent192 harness (reader trashed-page info/history + controls)
+        run: |
+          set -o pipefail
+          python3 tests-docmost192/harness.py 2>&1 | tee agent192-harness.log
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent192 docmost C2 (trashed-page read by Reader)"
+            cat agent192_results.json 2>/dev/null || echo "AGENT192_RESULTS_MISSING=true"
+            grep -h "AGENT192_" agent192-harness.log 2>/dev/null || true
+            grep -h "AGENT192_SANITY" agent192-sanity-comment.log 2>/dev/null || true
+            grep -h "SERVER_HEALTH_OK" agent192-server.log 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop server
+        if: always()
+        run: |
+          kill "$(cat agent192-server.pid 2>/dev/null)" 2>/dev/null || true
+          pkill -f "dist/main.js" 2>/dev/null || true
+          echo stopped
+      - name: Upload results + logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent192-docmost-output
+          path: |
+            agent192_results.json
+            agent192-harness.log
+            agent192-server.log
+            agent192-install.log
+            agent192-build-editor-ext.log
+            agent192-build-base-formula.log
+            agent192-build-server.log
+            agent192-sanity-comment.log
+          if-no-files-found: ignore
