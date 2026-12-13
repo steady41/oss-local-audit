@@ -34,7 +34,7 @@ class Agent115BookstackC1Test extends TestCase
 
         $pre = $this->actingAs($creator)->get("/attachments/{$attachment->id}");
         $preStatus = $pre->getStatusCode();
-        $preMarker = str_contains((string) $pre->getContent(), 'ZZMARKER-115') ? '1' : '0';
+        $preMarker = $this->responseHasMarker($pre) ? '1' : '0';
 
         // Ownership-only transfer to owner2 via the content-permissions API (created_by untouched).
         $this->actingAsForApi($creator);
@@ -46,7 +46,7 @@ class Agent115BookstackC1Test extends TestCase
         // Former creator: attachment download (web) + API image access + draft page view.
         $creatorAttach = $this->actingAs($creator)->get("/attachments/{$attachment->id}");
         $creatorAttachStatus = $creatorAttach->getStatusCode();
-        $creatorAttachMarker = str_contains((string) $creatorAttach->getContent(), 'ZZMARKER-115') ? '1' : '0';
+        $creatorAttachMarker = $this->responseHasMarker($creatorAttach) ? '1' : '0';
 
         $this->actingAsForApi($creator);
         $creatorImage = $this->get("/api/image-gallery/{$image->id}/data");
@@ -58,7 +58,7 @@ class Agent115BookstackC1Test extends TestCase
         // New owner: attachment access + API image access + draft edit attempt.
         $owner2Attach = $this->actingAs($owner2)->get("/attachments/{$attachment->id}");
         $owner2AttachStatus = $owner2Attach->getStatusCode();
-        $owner2AttachMarker = str_contains((string) $owner2Attach->getContent(), 'ZZMARKER-115') ? '1' : '0';
+        $owner2AttachMarker = $this->responseHasMarker($owner2Attach) ? '1' : '0';
 
         $this->actingAsForApi($owner2);
         $owner2Image = $this->get("/api/image-gallery/{$image->id}/data");
@@ -89,5 +89,16 @@ class Agent115BookstackC1Test extends TestCase
         $this->assertEquals('1', $preMarker, 'pre-transfer marker should be present');
         $this->assertEquals(200, $transferStatus, 'owner-only transfer should succeed');
         $this->assertEquals('1', $ownedChanged, 'owned_by should move to owner2 while created_by stays with creator');
+    }
+
+    protected function responseHasMarker($resp): bool
+    {
+        try {
+            $content = $resp->streamedContent();
+        } catch (\Throwable $e) {
+            $content = (string) $resp->getContent();
+        }
+
+        return str_contains($content, 'ZZMARKER-115');
     }
 }
