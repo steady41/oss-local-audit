@@ -71,7 +71,7 @@ jobs:
           done
           sudo apt-get install -y -qq unpaper tesseract-ocr ghostscript poppler-utils qpdf
 
-      - name: Install Python dependencies (upstream way: uv sync testing group)
+      - name: Install Python dependencies (upstream uv sync testing group)
         working-directory: paperless-src
         run: |
           uv sync --python "3.12" --group testing --frozen
