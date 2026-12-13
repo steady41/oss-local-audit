@@ -137,7 +137,7 @@ public class StandardTokenExchangeAgent153Test {
                 case "getId": return "scope-uuid-" + name;
                 case "getProtocol": return "openid-connect";
                 case "isAlwaysConsent": return false;
-                case "getProtocolMapperByType": return Stream.empty();
+                case "getProtocolMapperByType": return List.of();
                 default: return defaultValue(m.getReturnType());
             }
         });
@@ -158,7 +158,7 @@ public class StandardTokenExchangeAgent153Test {
                 case "isConsentRequired": return false;
                 case "isAlwaysConsent": return false;
                 case "getProtocol": return "openid-connect";
-                case "getProtocolMapperByType": return Stream.empty();
+                case "getProtocolMapperByType": return List.of();
                 case "getClientScopes": return Boolean.TRUE.equals(a[0]) ? defaults : optionals;
                 case "getAttribute": return attrs.get((String) a[0]);
                 case "getAttributes": return attrs;
@@ -262,6 +262,7 @@ public class StandardTokenExchangeAgent153Test {
         });
 
         event = new EventBuilder(realm, session);
+        event.event(org.keycloak.events.EventType.TOKEN_EXCHANGE);
 
         subjectToken = new AccessToken();
         subjectToken.issuedFor(REQUESTING_ID);
