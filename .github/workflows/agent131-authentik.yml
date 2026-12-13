@@ -1,0 +1,122 @@
+name: agent131-authentik-c2-verify
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent131-authentik]
+    paths:
+      - ".github/workflows/agent131-authentik.yml"
+      - "tests-authentik-c2/**"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    services:
+      postgresql:
+        image: postgres:16
+        env:
+          POSTGRES_USER: authentik
+          POSTGRES_PASSWORD: agent131localdummy
+          POSTGRES_DB: authentik
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U authentik -d authentik"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      POSTGRES_PASSWORD: agent131localdummy
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout authentik @8679a5b
+        uses: actions/checkout@v4
+        with:
+          repository: goauthentik/authentik
+          ref: 8679a5b800353bc2df183455e85feda3db3a2999
+          path: authentik
+          persist-credentials: false
+      # Install exactly as upstream .github/actions/setup (python,runtime subset):
+      # apt deps, setup-python from pyproject, uv sync, then config generation.
+      - name: Cleanup apt (upstream setup)
+        shell: bash
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.* || true
+          sudo apt-get remove --purge -y man-db || true
+      - name: Install apt deps (upstream setup)
+        uses: gerlero/apt-install@c0fa73fe5c4a22deecf6d629565be92a15dd2026
+        with:
+          packages: libpq-dev openssl libxmlsec1-dev pkg-config gettext libclang-dev libkadm5clnt-mit12 libkadm5clnt7t64-heimdal libkrb5-dev krb5-kdc krb5-user krb5-admin-server
+          update: true
+          upgrade: false
+          install-recommends: false
+      - name: Setup python (upstream setup, pyproject version)
+        id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version-file: authentik/pyproject.toml
+      - name: Install uv (upstream setup)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: true
+          cache-local-path: "${{ runner.temp }}/setup-uv-cache-${{ steps.setup-python.outputs.python-version }}"
+      - name: Install Python deps (upstream setup)
+        working-directory: authentik
+        shell: bash
+        run: uv sync --all-extras --dev --locked
+      - name: Create required web files (upstream lint/test jobs)
+        working-directory: authentik
+        shell: bash
+        run: |
+          mkdir -p web/dist/standalone/loading
+          for f in web/robots.txt web/security.txt web/dist/standalone/loading/startup.html; do
+            echo empty > "$f"
+          done
+      - name: Generate config (upstream setup)
+        working-directory: authentik
+        shell: bash
+        run: |
+          uv run python -c "
+          from authentik.lib.generators import generate_id
+          from yaml import safe_dump
+          with open('local.env.yml', 'w') as _config:
+              safe_dump({'log_level': 'debug', 'secret_key': generate_id()}, _config, default_flow_style=False)
+          "
+      - name: Drop in agent131 test (into authentik checkout only)
+        shell: bash
+        run: |
+          cp tests-authentik-c2/test_agent131_sync_object.py authentik/authentik/providers/scim/tests/test_agent131_sync_object.py
+          ls -l authentik/authentik/providers/scim/tests/test_agent131_sync_object.py
+      - name: Sanity - existing outgoing-sync tests
+        working-directory: authentik
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run manage.py test --keepdb -v 1 authentik/lib/tests/test_sync_status.py authentik/providers/scim/tests/test_user.py 2>&1 | tee ../sync-sanity.log
+          grep -E "^(OK|FAILED|Ran )" ../sync-sanity.log | tail -5 || true
+      - name: Agent131 C2 test (booleans only)
+        if: always()
+        working-directory: authentik
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run manage.py test --keepdb --no-capture -v 2 authentik/providers/scim/tests/test_agent131_sync_object.py 2>&1 | tee ../agent131-test.log
+          echo "---AGENT131-BOOLEANS---"
+          grep -E "AGENT131-(PERMLESS|PERMLESS-FALSE|UNAUTH|SUPERUSER)" ../agent131-test.log || echo "AGENT131-BOOLEANS-NOT-FOUND"
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent131-authentik-logs
+          path: |
+            sync-sanity.log
+            agent131-test.log
+          if-no-files-found: warn
