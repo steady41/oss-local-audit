@@ -12,6 +12,8 @@ name: agent140-redmine-verify
 # and run db:migrate only (skipping upstream SCM fixture setup, unneeded here).
 on:
   workflow_dispatch:
+  push:
+    branches: [agent140-redmine]
 
 permissions:
   contents: read
