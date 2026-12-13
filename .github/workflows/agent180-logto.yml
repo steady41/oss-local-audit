@@ -12,6 +12,9 @@ name: agent180-logto-c2-verify
 # then core jest (roots=./build, build via tsconfig.test.json).
 # Filtered here to @logto/core and its workspace dependencies.
 on:
+  push:
+    branches:
+      - agent180-logto
   workflow_dispatch:
     inputs:
       logto_ref:
