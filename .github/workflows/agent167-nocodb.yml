@@ -1,0 +1,71 @@
+name: agent167-nocodb-c1
+on:
+  push:
+    branches: [agent167-nocodb]
+    paths: [".github/workflows/agent167-nocodb.yml", "agent167-nocodb/**"]
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout audit (test script)
+        uses: actions/checkout@v4
+        with: {path: audit}
+      - name: Checkout nocodb @09c4640
+        uses: actions/checkout@v4
+        with:
+          repository: nocodb/nocodb
+          ref: 09c46400ff5e5a1195bc471e117b1f5032cae2a3
+          path: nocodb-src
+          fetch-depth: 1
+      - name: Setup pnpm + node (upstream jest-unit-test.yml)
+        uses: pnpm/action-setup@v5
+        with: {version: "10"}
+      - uses: actions/setup-node@v4
+        with: {node-version: "24.22.1", cache: pnpm, cache-dependency-path: nocodb-src/pnpm-lock.yaml}
+      - name: Sanity grep (rest harness / galleries)
+        run: |
+          cd nocodb-src
+          if [ -d packages/nocodb/tests/unit/rest ]; then echo "rest_harness=true"; ls packages/nocodb/tests/unit/rest | head; grep -rn "galleries" packages/nocodb/tests/unit/rest | head -20 || echo "grep_galleries_in_rest=none"; else echo "rest_harness=false stage=tests/unit/rest absent at 09c4640"; ls packages/nocodb/tests/; fi
+          grep -rn "galleries" packages/nocodb/tests packages/nocodb/src/controllers/galleries.controller.ts 2>/dev/null | head -20
+          grep -n "galleryViewGet\|galleryViewUpdate" packages/nocodb/src/controllers/galleries.controller.ts
+          grep -n "resolveRequestTable" packages/nocodb/src/middlewares/extract-ids/extract-ids.middleware.ts | head
+          node --version; pnpm --version
+      - name: Install filtered (sdk + nocodb only, upstream bootstrap subset)
+        working-directory: nocodb-src
+        run: |
+          export CI=true
+          sed -i '/^use-node-version/d' .npmrc || true
+          pnpm --filter nocodb-sdk install --frozen-lockfile
+          pnpm --filter nocodb-sdk run build
+          pnpm --filter nocodb install --frozen-lockfile
+      - name: Start nocodb (rspack dev, sqlite default) + run C1 test
+        run: |
+          set -x
+          cd nocodb-src/packages/nocodb
+          export PORT=8080 NODE_ENV=development NC_DISABLE_TELE=true CI=true
+          nohup pnpm run watch:run > /tmp/nocodb-server.log 2>&1 &
+          echo $! > /tmp/nocodb.pid
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /tmp/health.txt -w "%{http_code}" http://127.0.0.1:8080/api/v2/auth/user/me || true)
+            echo "health_try=$i code=$code"
+            if [ "$code" = "401" ] || [ "$code" = "200" ]; then echo "server_up=true"; break; fi
+            sleep 10
+          done
+          tail -100 /tmp/nocodb-server.log || true
+          cd $GITHUB_WORKSPACE/audit
+          node agent167-nocodb/test167.mjs 2>&1 | tee /tmp/test167.log; rc=${PIPESTATUS[0]}
+          echo "test_rc=$rc"
+          tail -150 /tmp/nocodb-server.log || true
+          exit $rc
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent167-nocodb-logs
+          path: |
+            /tmp/nocodb-server.log
+            /tmp/test167.log
+            /tmp/health.txt
+          retention-days: 7
