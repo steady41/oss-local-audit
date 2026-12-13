@@ -57,9 +57,11 @@ try:
 except Exception:
     rec["is_json"] = False
 # Cache-Control header (value only; carries no key material)
+rec["cache_control_present"] = False
 try:
     for line in open(headers_path, "rb").read().decode("utf-8", "replace").splitlines():
         if line.lower().startswith("cache-control:"):
+            rec["cache_control_present"] = True
             rec["cache_control"] = scrub(line.split(":", 1)[1].strip())
             break
 except Exception:
@@ -83,6 +85,7 @@ if isinstance(obj, dict):
         rec["hello"] = scrub(obj.get("hello")) if isinstance(obj.get("hello"), str) else obj.get("hello")
     if mode == "business":
         rec["start_of_week"] = obj.get("start_of_week")
+        rec["startOfWeek"] = obj.get("startOfWeek")
         nested = {}
         for k, v in obj.items():
             if isinstance(v, dict): nested[str(k)] = sorted(str(x) for x in v.keys())
@@ -283,8 +286,23 @@ if printf '%s' "$REMAIN_OUT" | grep -q 'rem_len=0'; then set_meta "cleanup_ok" "
 log "cleanup check: $(printf '%s' "$REMAIN_OUT" | grep -o 'rem_len=[-0-9]*' | head -n1)"
 probe mapbox_after_cleanup "service-api-keys/mapbox" mapbox
 
-log "probe 2: comments identity connect (expect 503 disconnected)"
+log "probe 2a: comments identity connect, default modules (module may be inactive -> 404)"
 probe identity_connect "comments/identity/connect" identity "challenge=$CHALLENGE"
+
+log "probe 2b: try activating Comments module (still disconnected), then re-probe (expect 503 gate)"
+MOD_BEFORE="$(wpcli eval 'echo (class_exists("Jetpack") && Jetpack::is_module_active("comments")) ? "1" : "0";' 2>/dev/null | tail -c 100)"
+set_meta "comments_module_active_before" "$MOD_BEFORE"
+wpcli jetpack module activate comments >"$WORK/module-activate.log" 2>&1 || true
+MOD_AFTER_CLI="$(wpcli eval 'echo (class_exists("Jetpack") && Jetpack::is_module_active("comments")) ? "1" : "0";' 2>/dev/null | tail -c 100)"
+if [ "$MOD_AFTER_CLI" != "1" ]; then
+  wpcli eval '$m = get_option("jetpack_active_modules", array()); if (!is_array($m)) { $m = array(); } if (!in_array("comments", $m, true)) { $m[] = "comments"; update_option("jetpack_active_modules", $m); } echo "merged";' >/dev/null 2>&1 || true
+fi
+MOD_AFTER="$(wpcli eval 'echo (class_exists("Jetpack") && Jetpack::is_module_active("comments")) ? "1" : "0";' 2>/dev/null | tail -c 100)"
+set_meta "comments_module_active_after_attempt" "$MOD_AFTER"
+log "comments module before=$MOD_BEFORE after_cli=$MOD_AFTER_CLI after=$MOD_AFTER (activate log tail: $(tail -c 300 "$WORK/module-activate.log" 2>/dev/null))"
+probe identity_connect_module_active "comments/identity/connect" identity "challenge=$CHALLENGE"
+wpcli eval '$m = get_option("jetpack_active_modules", array()); if (is_array($m)) { $m = array_values(array_diff($m, array("comments"))); update_option("jetpack_active_modules", $m); } echo "removed";' >/dev/null 2>&1 || true
+set_meta "comments_module_cleanup_attempted" "1"
 
 log "probe 3a: hello"
 probe hello "hello" hello
@@ -300,7 +318,7 @@ p = sys.argv[1]
 try: data = json.load(open(p))
 except Exception: data = {}
 probes = data.get("probes", {})
-expected = {"mapbox_before","mapbox_after_set","mapbox_after_cleanup","identity_connect","hello","business_hours_localized_week"}
+expected = {"mapbox_before","mapbox_after_set","mapbox_after_cleanup","identity_connect","identity_connect_module_active","hello","business_hours_localized_week"}
 data.setdefault("meta", {})["probes_collected"] = sorted(expected.intersection(probes.keys()))
 data["meta"]["probes_missing"] = sorted(expected.difference(probes.keys()))
 with open(p, "w") as f: json.dump(data, f, indent=2, sort_keys=True)
