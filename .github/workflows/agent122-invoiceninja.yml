@@ -8,7 +8,7 @@ name: agent122-invoiceninja-c8c6-verify
 # repo/logs; DB/redis creds are ephemeral in-runner dummies copied from the
 # upstream phpunit workflow (ninja/ninja, root). Token secrets are never printed.
 # Upstream setup mirrored from .github/workflows/phpunit.yml @40a67c4:
-# PHP matrix 8.3-8.5 (we pin 8.3, composer.json ^8.2|^8.3|^8.4|^8.5), mariadb:11.4
+# PHP matrix 8.3-8.5 (we pin 8.4, composer.json ^8.2|^8.3|^8.4|^8.5; run1 pin 8.3/ubuntu-latest segfaulted in db:seed), mariadb:11.4
 # + redis services, cp .env.ci .env (upstream has no .env.testing at this commit;
 # .env.ci is what the upstream workflow uses), composer install, key:generate,
 # ninja:post-update, migrate + db:seed, tests run with QUEUE/CACHE/SESSION
@@ -64,7 +64,7 @@ env:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     services:
       mariadb:
@@ -108,10 +108,10 @@ jobs:
           git -C invoiceninja-src rev-parse HEAD
           sudo echo "127.0.0.1 ninja.test" | sudo tee -a /etc/hosts
 
-      - name: Set up PHP 8.3 (upstream phpunit workflow extensions)
+      - name: Set up PHP 8.4 (upstream phpunit workflow extensions)
         uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.3"
+          php-version: "8.4"
           extensions: mysql, mysqlnd, sqlite3, bcmath, gmp, gd, curl, zip, openssl, mbstring, xml, redis, :psr
           coverage: none
           tools: composer:v2
