@@ -77,13 +77,13 @@ jobs:
         working-directory: firefly-src
         run: |
           set -o pipefail
-          vendor/bin/phpunit --filter AboutControllerTest tests/integration/Api/System/AboutControllerTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent132-sanity.log"; echo "sanity_exit=${PIPESTATUS[0]}"
+          vendor/bin/phpunit --no-coverage tests/integration/Api/System/AboutControllerTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent132-sanity.log"; echo "sanity_exit=${PIPESTATUS[0]}"
 
       - name: Agent132 C1 purge test
         working-directory: firefly-src
         run: |
           set -o pipefail
-          vendor/bin/phpunit --filter PurgeControllerVerifyTest tests/integration/Api/Data/PurgeControllerVerifyTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent132-test.log"
+          vendor/bin/phpunit --no-coverage tests/integration/Api/Data/PurgeControllerVerifyTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent132-test.log"
 
       - name: Job summary (booleans only)
         if: always()
