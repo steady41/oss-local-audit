@@ -101,7 +101,7 @@ if ! wpcli plugin is-installed woocommerce >/dev/null 2>&1; then
 else
   wpcli plugin activate woocommerce >/dev/null 2>&1 || true
 fi
-note "woo_version=$(wpcli plugin get woocommerce --field=version 2>/dev/null)"
+note "woo_version=$(wpcli eval 'echo defined("WC_VERSION") ? WC_VERSION : (WC()->version ?? "");' 2>/dev/null | tail -1)"
 wpcli option update woocommerce_calc_taxes no >/dev/null 2>&1 || true
 wpcli option update woocommerce_currency USD >/dev/null 2>&1 || true
 wpcli option update permalink_structure '' >/dev/null 2>&1 || true

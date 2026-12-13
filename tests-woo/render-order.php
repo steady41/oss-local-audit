@@ -18,6 +18,7 @@ wp_set_current_user( 1 ); // CI admin created by run.sh.
 // Load the admin text-input helpers + meta-box class explicitly.
 $woo_admin = WP_PLUGIN_DIR . '/woocommerce/includes/admin/';
 require_once $woo_admin . 'wc-admin-functions.php';
+require_once $woo_admin . 'wc-meta-box-functions.php'; // woocommerce_wp_text_input/select/...
 require_once $woo_admin . 'meta-boxes/class-wc-meta-box-order-data.php';
 $order = wc_get_order( $order_id );
 if ( ! $order ) {
@@ -31,7 +32,7 @@ try {
 	$html = ob_get_clean();
 } catch ( Throwable $e ) {
 	if ( ob_get_level() > 0 ) {
-		ob_end_clean();
+		file_put_contents( $out, ob_get_clean() ); // preserve partial buffer for debugging
 	}
 	fwrite( STDERR, 'RENDER_ERROR ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine() . "\n" );
 	exit( 4 );
