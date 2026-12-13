@@ -1,0 +1,60 @@
+name: agent104-forgejo-signer
+# LOCAL OSS AUDIT, CI unit/integration-level only. No prod federation
+# contact: the only HTTP server is the in-process Forgejo test server
+# plus the in-process mock distant federation server (httptest).
+# Deviation (target source only): actions/checkout cannot fetch
+# codeberg.org, so Forgejo is cloned with plain git at the pinned
+# commit. This is the allowlist deviation for target source only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signer-mismatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FORGEJO_COMMIT: "9e3d54c5a42f6978b78571683a03cc41fdc88cad"
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone Forgejo target at pinned commit (plain git, codeberg deviation)
+        run: |
+          git clone --no-checkout https://codeberg.org/forgejo/forgejo.git forgejo-work
+          git -C forgejo-work checkout "$FORGEJO_COMMIT"
+          git -C forgejo-work rev-parse HEAD
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: forgejo-work/go.mod
+          cache: false
+
+      - name: Install mismatch test into workspace copy and generate ini
+        run: |
+          cp agent104/api_federation_signer_mismatch_test.go forgejo-work/tests/integration/
+          cd forgejo-work && make generate-ini-sqlite
+          ls -l tests/sqlite.ini
+
+      - name: Run single integration test
+        run: |
+          cd forgejo-work
+          set -o pipefail
+          PROJECT_ROOT="$PWD" PROJECT_CONF=tests/sqlite.ini go test -tags 'sqlite sqlite_unlock_notify' -run '^TestActivityPubSignerMismatch$' -v -count=1 -timeout 30m forgejo.org/tests/integration 2>&1 | tee "$GITHUB_WORKSPACE/test-output.txt"
+
+      - name: Verdict markers to summary
+        if: always()
+        run: |
+          {
+            echo "## agent104 markers"
+            grep -a "AGENT104_" "$GITHUB_WORKSPACE/test-output.txt" || echo "no AGENT104 markers found"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent104-test-output
+          path: test-output.txt
+          retention-days: 7
