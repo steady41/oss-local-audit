@@ -1,0 +1,96 @@
+name: agent103-strapi-c1-verify
+
+# LOCAL OSS AUDIT, CI unit-level only (Agent103, Strapi C1 HIST-RESTORE).
+# Checks out a pinned upstream revision, drops ONE characterization unit
+# spec into the history controller tests, and runs (a) the existing
+# upstream history service tests as sanity, then (b) the new spec against
+# the REAL, unmodified controller factory with mocked services.
+# No prod Strapi contact, no servers, no secrets, no submissions.
+# Spec asserts PRE-FIX behaviour: it goes green on the vulnerable code.
+
+on:
+  workflow_dispatch:
+    inputs:
+      strapi_ref:
+        description: "strapi/strapi ref to check out"
+        required: true
+        default: "de396317f65d847a50a6e7770184b67595b582c4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent103-strapi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout strapi/strapi @ pinned ref
+        uses: actions/checkout@v4
+        with:
+          repository: strapi/strapi
+          ref: ${{ inputs.strapi_ref }}
+          path: strapi-src
+          persist-credentials: false
+
+      - name: Drop in agent103 C1 spec (into strapi checkout only)
+        run: |
+          mkdir -p logs
+          {
+            echo "strapi HEAD:"
+            git -C strapi-src rev-parse HEAD
+            echo "content-manager version:"
+            grep -m1 '"version"' strapi-src/packages/core/content-manager/package.json
+            echo "root engines:"
+            grep -A3 '"engines"' strapi-src/package.json | head -n 5
+          } | tee logs/versions.txt
+          mkdir -p strapi-src/packages/core/content-manager/server/src/history/controllers/__tests__
+          cp agent103-strapi/history-version-restore.test.ts \
+            strapi-src/packages/core/content-manager/server/src/history/controllers/__tests__/history-version-restore.test.ts
+          git -C strapi-src status --short | head -n 20
+
+      - name: Set up Node 22 + Corepack Yarn (strapi engines >=22 <=26, yarnPath 4.18.1)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "yarn"
+          cache-dependency-path: strapi-src/yarn.lock
+
+      - name: Install dependencies (yarn install --immutable)
+        working-directory: strapi-src
+        run: |
+          corepack enable
+          { node --version; yarn --version; } | tee ../logs/versions.txt.tmp
+          cat ../logs/versions.txt.tmp >> ../logs/versions.txt
+          yarn install --immutable
+
+      - name: Sanity - existing upstream history service tests
+        working-directory: strapi-src
+        run: |
+          set -o pipefail
+          yarn exec jest --config packages/core/content-manager/jest.config.js \
+            packages/core/content-manager/server/src/history/services/__tests__/history.test.ts \
+            --runInBand 2>&1 | tee ../logs/sanity-history-service.log
+
+      - name: Agent103 C1 controller spec (pre-fix characterization)
+        working-directory: strapi-src
+        run: |
+          set -o pipefail
+          yarn exec jest --config packages/core/content-manager/jest.config.js \
+            packages/core/content-manager/server/src/history/controllers/__tests__/history-version-restore.test.ts \
+            --runInBand 2>&1 | tee ../logs/c1-history-version-restore.log
+
+      - name: Upload logs + spec
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent103-strapi-c1-logs
+          path: |
+            logs/
+            agent103-strapi/history-version-restore.test.ts
+          if-no-files-found: warn
