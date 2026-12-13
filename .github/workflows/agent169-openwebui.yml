@@ -1,0 +1,136 @@
+name: agent169-openwebui-verify
+
+# Local OSS audit CI only (agent169): Open WebUI candidate A runtime check.
+# Boots open-webui backend @ f8e9e6c on 127.0.0.1 with ephemeral sqlite DB
+# in the runner, runs owner/writer/third access/update matrix, prints
+# statuses/booleans only (no tokens). No prod, no secrets (throwaway CI
+# secret-key value below is ephemeral to this run's local DB).
+# Iteration 1 (default): requirements-slim.txt + USE_SLIM_DOCKER=true +
+# OFFLINE_MODE=true (code-supported: env.py USE_SLIM skips torch/chroma
+# loaders, OFFLINE_MODE sets HF_HUB_OFFLINE, avoids ML downloads).
+# Iteration 2 fallback if slim import fails: req_mode=full (requirements.txt).
+on:
+  workflow_dispatch:
+    inputs:
+      owui_ref:
+        description: "open-webui ref"
+        required: true
+        default: "f8e9e6cef585b4bb83029d717ac4bef47ddb2a28"
+      req_mode:
+        description: "slim or full requirements"
+        required: true
+        default: "slim"
+        type: choice
+        options: [slim, full]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent169-openwebui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout open-webui @ ref (sparse backend/)
+        uses: actions/checkout@v4
+        with:
+          repository: open-webui/open-webui
+          ref: ${{ inputs.owui_ref }}
+          path: owui-src
+          sparse-checkout: |
+            backend
+          persist-credentials: false
+
+      - name: Record run info (no secrets)
+        run: |
+          git -C owui-src rev-parse HEAD
+          python3 --version
+          df -h . | tail -1
+          echo "req_mode=${{ inputs.req_mode }}"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            owui-src/backend/requirements-slim.txt
+            owui-src/backend/requirements.txt
+
+      - name: Install backend requirements (slim default)
+        if: ${{ inputs.req_mode == 'slim' }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r owui-src/backend/requirements-slim.txt
+
+      - name: Install backend requirements (full)
+        if: ${{ inputs.req_mode == 'full' }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r owui-src/backend/requirements.txt
+
+      - name: Boot Open WebUI backend (uvicorn open_webui.main:app, sqlite)
+        env:
+          USE_SLIM_DOCKER: ${{ inputs.req_mode == 'slim' && 'true' || 'false' }}
+          OFFLINE_MODE: "true"
+          DATA_DIR: ${{ github.workspace }}/owui-data
+          DATABASE_URL: sqlite:///${{ github.workspace }}/owui-data/webui.db
+          WEBUI_SECRET_KEY: ephemeral-ci-only-agent169-not-a-real-secret-0123456789
+          DEFAULT_USER_ROLE: user
+          ENABLE_SIGNUP: "true"
+          USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_SHARING: "true"
+          USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_SHARING: "true"
+          USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS: "true"
+          USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS: "true"
+          ENABLE_OLLAMA_API: "false"
+          ENABLE_OPENAI_API: "false"
+        run: |
+          mkdir -p "$DATA_DIR"
+          cd owui-src/backend
+          nohup python -m uvicorn open_webui.main:app --host 127.0.0.1 --port 8765 \
+            > "$GITHUB_WORKSPACE/server.log" 2>&1 &
+          echo $! > "$GITHUB_WORKSPACE/server.pid"
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ready || true)
+            echo "ready attempt $i: HTTP $code"
+            if [ "$code" = "200" ]; then break; fi
+            if ! kill -0 "$(cat "$GITHUB_WORKSPACE/server.pid")" 2>/dev/null; then
+              echo "SERVER PROCESS DIED"; tail -n 120 "$GITHUB_WORKSPACE/server.log"; exit 1
+            fi
+            sleep 5
+          done
+          curl -s -w '\nHTTP %{http_code}\n' http://127.0.0.1:8765/health || true
+          tail -n 40 "$GITHUB_WORKSPACE/server.log" || true
+
+      - name: Run candidate-A matrix (statuses/booleans only)
+        env:
+          BASE_URL: http://127.0.0.1:8765
+        run: |
+          set +e
+          python3 agent169-openwebui/test_openwebui_access.py | tee "$GITHUB_WORKSPACE/results.txt"
+          echo "script_exit=${PIPESTATUS[0]}"
+          grep -E 'writer_update_status|grant_applied|readonly_control_status|owner_update_status|third_get_model_status|folder_writer_update_status|knowledge_writer_update_status|VERDICT' "$GITHUB_WORKSPACE/results.txt" || true
+
+      - name: Server log tail + teardown (always)
+        if: always()
+        run: |
+          tail -n 150 "$GITHUB_WORKSPACE/server.log" 2>/dev/null || echo "no server log"
+          if [ -f "$GITHUB_WORKSPACE/server.pid" ]; then kill "$(cat "$GITHUB_WORKSPACE/server.pid")" 2>/dev/null || true; fi
+
+      - name: Upload evidence (results + server log, no tokens printed by script)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent169-openwebui-evidence
+          path: |
+            results.txt
+            server.log
+          if-no-files-found: ignore
