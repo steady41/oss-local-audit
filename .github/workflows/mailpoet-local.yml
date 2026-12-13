@@ -1,0 +1,89 @@
+name: mailpoet-local-ga5
+
+# GA5 (follow-ups agent36/agent49): MailPoet custom-field dynamic rendering, local only.
+# Fresh WP + MySQL + WooCommerce + MailPoet (wordpress.org releases) in the runner,
+# loopback PHP server only (127.0.0.1), @example.local test subscribers, benign ZZGA5 markers.
+# No prod requests, no external accounts, no real emails/PII.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/mailpoet-local.yml"
+      - "tests-mailpoet/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mailpoet-local-ga5-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: wp_ga5
+          MYSQL_ROOT_PASSWORD: ga5localrootpw
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pga5localrootpw"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      WP_URL: http://127.0.0.1:8911
+      WP_PATH: ${{ github.workspace }}/wp-site
+      WP_ADMIN_USER: ga5admin
+      RESULTS_DIR: results
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ephemeral admin password (generated in-runner, masked, never committed)
+        run: |
+          PW=$(openssl rand -hex 18)
+          echo "::add-mask::$PW"
+          echo "WP_ADMIN_PW=$PW" >> "$GITHUB_ENV"
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mysql, mbstring, xml, curl, zip, intl, gd
+          tools: wp-cli
+
+      - name: Install WordPress + WooCommerce + MailPoet (wordpress.org releases)
+        run: |
+          set -euo pipefail
+          mkdir -p "$WP_PATH"
+          wp core download --path="$WP_PATH" --locale=en_US
+          wp config create --path="$WP_PATH" --dbname=wp_ga5 --dbuser=root \
+            --dbpass=ga5localrootpw --dbhost=127.0.0.1:3306 --locale=en_US
+          wp core install --path="$WP_PATH" --url="$WP_URL" --title="GA5 Local" \
+            --admin_user="$WP_ADMIN_USER" --admin_password="$WP_ADMIN_PW" \
+            --admin_email=admin@example.local
+          wp plugin install woocommerce mailpoet --activate --path="$WP_PATH"
+          wp plugin list --path="$WP_PATH" | head -n 20
+
+      - name: Run GA5 harness (setup, subscribe, render, export, admin capture)
+        run: bash tests-mailpoet/run.sh 2>&1 | head -c 30000
+
+      - name: Job summary (markers only)
+        if: always()
+        run: |
+          {
+            echo "## GA5 MailPoet local results"
+            echo '```'
+            head -c 6000 results/verdict.txt 2>/dev/null || echo "no verdict.txt (see artifact logs)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ga5-mailpoet-results
+          path: artifact/
+          retention-days: 14
+          if-no-files-found: warn
