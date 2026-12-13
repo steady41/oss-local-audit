@@ -83,10 +83,11 @@ jobs:
               docker logs --tail 40 directus100 2>&1 | sed -E 's/(password|SECRET|secret)[^ ]*/\1=REDACTED/g' | tail -40 || true
               exit 1
             fi
-            if curl -fsS http://127.0.0.1:8055/server/health > /dev/null 2>&1; then
-              echo "directus healthy after ${i} tries"
-              curl -fsS http://127.0.0.1:8055/server/health || true
-              echo
+            # v12: unauthenticated GET /server/health -> 403 ForbiddenError by design
+            # (services/server.ts health()); any HTTP response proves the app is listening.
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8055/server/health 2>/dev/null || echo 000)
+            if [ "$code" != "000" ]; then
+              echo "directus responding after ${i} tries (health http_code=${code}; 403 expected unauthenticated)"
               exit 0
             fi
             sleep 3
