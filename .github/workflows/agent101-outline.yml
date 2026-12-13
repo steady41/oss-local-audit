@@ -85,7 +85,7 @@ jobs:
           node --version; yarn --version
           yarn install --immutable
 
-      - name: Migrate test DB (upstream: yarn sequelize db:migrate)
+      - name: Migrate test DB (upstream yarn sequelize)
         working-directory: outline-src
         run: yarn sequelize db:migrate
 
