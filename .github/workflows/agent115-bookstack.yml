@@ -12,6 +12,12 @@ name: agent115-bookstack-c1-verify
 # mysql_testing connection via TEST_DATABASE_URL. Upstream has no .env.testing
 # file at this commit; phpunit.xml pins the testing env (APP_KEY, DB_CONNECTION).
 on:
+  push:
+    branches:
+      - agent115-bookstack
+    paths:
+      - ".github/workflows/agent115-bookstack.yml"
+      - "tests-agent115/**"
   workflow_dispatch:
     inputs:
       bookstack_ref:
