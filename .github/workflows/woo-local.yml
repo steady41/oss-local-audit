@@ -1,0 +1,49 @@
+name: woo-local-ga3
+# GA3: WooCommerce dynamic checks on a throwaway WP+MySQL+WooCommerce release
+# install created inside this runner only. No production access, no real data.
+# All credentials below are ephemeral CI-only dummies for the service container
+# and the local WP install created by tests-woo/run.sh; they protect nothing.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  woo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: wp
+          MYSQL_USER: wp
+          MYSQL_PASSWORD: wp-ci-dummy
+          MYSQL_ROOT_PASSWORD: root-ci-dummy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -proot-ci-dummy"
+          --health-interval=5s --health-timeout=3s --health-retries=20
+    env:
+      WP_DIR: ${{ runner.temp }}/wp-test
+      GA3_OUT: ${{ github.workspace }}/tests-woo-out
+      GA3_ADMIN_PASS: ci-admin-pass-ga3
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_NAME: wp
+      DB_USER: wp
+      DB_PASS: wp-ci-dummy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run WooCommerce local checks (GA3)
+        run: bash tests-woo/run.sh 2>&1 | tee tests-woo-out/run.log
+      - name: Upload summary and capped snippets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: woo-local-ga3-output
+          path: |
+            tests-woo-out/summary.txt
+            tests-woo-out/snippets.txt
+            tests-woo-out/storeapi.txt
+          if-no-files-found: warn
