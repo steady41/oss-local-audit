@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout wekan @ ref (into wekan-src only)
+      - name: Checkout wekan ref into wekan-src
         uses: actions/checkout@v4
         with:
           repository: wekan/wekan
@@ -46,7 +46,7 @@ jobs:
           path: wekan-src
           persist-credentials: false
 
-      - name: Set up Node (upstream package.json has no engines pin for node suites; disabled GH workflow used Node 26, node suites are plain node)
+      - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -59,18 +59,18 @@ jobs:
           python3 -c "import json; s=json.load(open('package.json'))['scripts']; print('test='+s.get('test','')); print('test:unit:node='+s.get('test:unit:node',''))"
           ls tests/restCustomFieldUpdate.test.cjs tests/restCustomFieldDelete.test.cjs tests/customFieldGlobalBleed.test.cjs tests/run-node-suites.cjs server/models/customFields.js
 
-      - name: Run upstream relevant node suites (sanity: handler harness works at this ref)
+      - name: Run upstream relevant node suites sanity
         working-directory: wekan-src
         run: |
           set -o pipefail
           node tests/run-node-suites.cjs restCustomField customFieldGlobalBleed 2>&1 | tee "$GITHUB_WORKSPACE/agent202-upstream.log"
 
-      - name: Drop in agent202 C1 test (into wekan-src checkout only)
+      - name: Drop in agent202 C1 test
         run: |
           cp tests-wekan-c1/agent202WekanC1.test.cjs wekan-src/tests/agent202WekanC1.test.cjs
           git -C wekan-src status --short | head -20
 
-      - name: Run agent202 C1 test (direct + via upstream runner filtered)
+      - name: Run agent202 C1 test
         working-directory: wekan-src
         run: |
           set -o pipefail
