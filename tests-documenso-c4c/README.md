@@ -47,4 +47,6 @@ Booleans printed as `AGENT213_RESULTS {...}`: `foreign_suggestions_returned`,
 `victim_email_present`, `member_control_ok`. Fixture name/email values live
 only in the test file; logs print booleans only.
 
-Verdict: pending (filled from CI).
+Verdict: confirmed-unit — CI run 49116279286 (iteration 1, success):
+`foreign_suggestions_returned=true`, `victim_email_present=true`,
+`member_control_ok=true`.
