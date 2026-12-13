@@ -6,3 +6,9 @@ accounts.secrets
 admin-password.txt
 .env
 .DS_Store
+__pycache__/
+*.pyc
+tests-mailpoet/../results/
+results/
+artifact/
+wp-site/
