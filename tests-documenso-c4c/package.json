@@ -1,0 +1,16 @@
+{
+  "name": "agent213-documenso-c4c",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:sanity": "vitest run src/utils/recipient-queries.test.ts",
+    "test:c4c": "vitest run src/server-only/recipient/agent213-c4c.test.ts"
+  },
+  "dependencies": {
+    "ts-pattern": "^5.9.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "vitest": "^4.0.18"
+  }
+}

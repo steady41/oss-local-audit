@@ -1,0 +1,105 @@
+name: agent213-documenso-c4c-verify
+
+# LOCAL OSS AUDIT verification only (agent213 DOCUMENSO-C4C, from agent189 §C4c):
+# recipient.suggestions.find second query (get-recipient-suggestions.ts:59-85)
+# enumerates any team's member name+email with attacker-chosen teamId, unlike
+# the first query (:33-37) which enforces caller membership via
+# buildTeamWhereQuery. Verified at service level with mocked Prisma and
+# fixture marker ZZMARKER213 (fake). No prod, no secrets.
+# Upstream files under tests-documenso-c4c/src are byte-for-byte copies of
+# documenso/documenso@<ref> packages/lib/...; CI diff-checks them against a
+# fresh upstream checkout. Only import-specifier resolution is stubbed
+# (@documenso/prisma client, @prisma/client enums = schema literals).
+on:
+  workflow_dispatch:
+    inputs:
+      documenso_ref:
+        description: "Documenso ref to check out"
+        required: true
+        default: "d95266f575cc37c1b1e154273ff474c680b41ed4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent213-documenso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c4c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Documenso @ ref (into documenso-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: documenso/documenso
+          ref: ${{ inputs.documenso_ref }}
+          path: documenso-src
+          persist-credentials: false
+
+      - name: Verify harness copies are byte-for-byte upstream files
+        run: |
+          set -e
+          for f in \
+            errors/app-error.ts \
+            constants/teams.ts \
+            constants/app.ts \
+            types/signature-level.ts \
+            utils/env.ts \
+            utils/teams.ts \
+            utils/recipient-queries.ts \
+            utils/recipient-queries.test.ts \
+            server-only/recipient/get-recipient-suggestions.ts
+          do
+            diff -u "documenso-src/packages/lib/$f" "tests-documenso-c4c/src/$f"
+            echo "VERBATIM OK $f"
+          done | tee agent213-verbatim.log
+
+      - name: Set up Node (upstream engines node >=24; npm pinned to upstream packageManager)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests-documenso-c4c/package-lock.json
+
+      - name: Pin npm + install harness deps
+        working-directory: tests-documenso-c4c
+        run: |
+          npm install -g npm@11.19.1
+          node -v; npm -v
+          npm ci --no-audit --no-fund
+
+      - name: Run existing related tests (sanity, upstream recipient-queries.test.ts verbatim)
+        working-directory: tests-documenso-c4c
+        run: |
+          set -o pipefail
+          npx vitest run src/utils/recipient-queries.test.ts --reporter=verbose 2>&1 | tee "$GITHUB_WORKSPACE/agent213-sanity.log"
+
+      - name: Run agent213 C4c test
+        working-directory: tests-documenso-c4c
+        run: |
+          set -o pipefail
+          npx vitest run src/server-only/recipient/agent213-c4c.test.ts --reporter=verbose 2>&1 | tee "$GITHUB_WORKSPACE/agent213-c4c.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent213 documenso C4c"
+            grep -h "AGENT213_RESULTS" agent213-c4c.log || echo "AGENT213_RESULTS not found (see log)"
+            grep -hE "^(Test Files|Tests) " agent213-sanity.log agent213-c4c.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs + verbatim record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent213-documenso-log
+          path: |
+            agent213-verbatim.log
+            agent213-sanity.log
+            agent213-c4c.log
+          if-no-files-found: ignore
