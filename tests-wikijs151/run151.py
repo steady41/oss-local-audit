@@ -74,11 +74,47 @@ def wait_setup(proc, timeout=120):
     while time.time() - t0 < timeout:
         if proc.poll() is not None:
             return False
+        st, _ = http("GET", "/favicon.ico", timeout=5)
+        if st == 200:
+            return True
         st, _ = http("GET", "/", timeout=5)
-        if st in (200, 404):
+        if st != 0:
             return True
         time.sleep(3)
     return False
+
+def stub_generated_assets(wiki):
+    """Raw v2.5.315 checkout lacks webpack output: assets/favicon.ico (serve-favicon
+    crashes without it) and server/views/{master,setup,legacy/master}.pug (generated
+    from dev/templates). Stub only if missing; GraphQL + pug block rendering unaffected."""
+    import shutil
+    assets = os.path.join(wiki, "assets")
+    os.makedirs(assets, exist_ok=True)
+    fav = os.path.join(assets, "favicon.ico")
+    if not os.path.exists(fav):
+        found = ""
+        for root, _dirs, files in os.walk(os.path.join(wiki, "node_modules")):
+            for fn in files:
+                if fn.endswith(".ico"):
+                    found = os.path.join(root, fn); break
+            if found:
+                break
+        if found:
+            shutil.copyfile(found, fav)
+        else:
+            with open(fav, "wb") as f:
+                f.write(b"\x00\x00\x01\x00\x01\x00\x10\x10\x00\x00\x01\x00\x20\x00\x68\x04\x00\x00\x16\x00\x00\x00" + b"\x00" * 64)
+    master = "doctype html\nhtml\n  head\n    title Agent151\n    block head\n  body\n    block body\n"
+    for rel in ["server/views/master.pug", "server/views/legacy/master.pug"]:
+        p = os.path.join(wiki, rel)
+        if not os.path.exists(p):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(master)
+    setup_pug = os.path.join(wiki, "server/views/setup.pug")
+    if not os.path.exists(setup_pug):
+        with open(setup_pug, "w") as f:
+            f.write("doctype html\nhtml\n  body\n    p Wiki.js setup (stub)\n")
 
 def start_server(wiki, logf):
     logf.write("\n=== SERVER START ===\n"); logf.flush()
@@ -195,6 +231,7 @@ def main():
     a = ap.parse_args()
     OUT = a.out
     wiki = os.path.abspath(a.wiki_dir)
+    stub_generated_assets(wiki)
     dbpath = os.path.join(wiki, "data", "db.sqlite")
     os.makedirs(os.path.join(wiki, "data"), exist_ok=True)
     with open(os.path.join(wiki, "config.yml"), "w") as f:
