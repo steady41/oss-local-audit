@@ -41,6 +41,10 @@ jobs:
         run: |
           cp agent104/api_federation_signer_mismatch_test.go forgejo-work/tests/integration/
           cd forgejo-work && make generate-ini-sqlite
+          # Unix socket paths are capped at ~108 chars; the runner workspace
+          # path is too long for INTERNAL_LISTENER_PATH. Use a short path.
+          sed -i 's|^INTERNAL_LISTENER_PATH = .*|INTERNAL_LISTENER_PATH = /tmp/a104-internal.sock|' tests/sqlite.ini
+          grep "^INTERNAL_LISTENER_PATH" tests/sqlite.ini
           ls -l tests/sqlite.ini
 
       - name: Run single integration test
