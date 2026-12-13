@@ -1,0 +1,132 @@
+name: agent145-mastodon-c2-verify
+
+# Local OSS audit CI only (agent99 §C2): bookmarks/favourites stale rendering
+# after author blocks follower. No prod, ephemeral in-runner DB creds only
+# (upstream test values), never printed by harness. Mastodon @ a86e3ea.
+# Mirrors upstream .github/workflows/test-ruby.yml test job: postgres:14-alpine
+# + redis:7-alpine services, ruby 4.0.10 from .ruby-version, bundle install
+# with cache, bin/rails db:setup + db:test:prepare.
+on:
+  workflow_dispatch:
+    inputs:
+      mastodon_ref:
+        description: "mastodon ref to check out"
+        required: true
+        default: "a86e3ea2f8f4cdaf5c6bb648703fb8b4c7fc8c9d"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent145-mastodon-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:14-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10ms
+          --health-timeout 3s
+          --health-retries 50
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10ms
+          --health-timeout 3s
+          --health-retries 50
+        ports:
+          - 6379:6379
+    env:
+      DB_HOST: localhost
+      DB_USER: postgres
+      DB_PASS: postgres
+      RAILS_ENV: test
+      BUNDLE_WITH: test
+      BUNDLE_FROZEN: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout mastodon @ a86e3ea
+        uses: actions/checkout@v4
+        with:
+          repository: mastodon/mastodon
+          ref: ${{ inputs.mastodon_ref }}
+          path: mastodon-src
+          persist-credentials: false
+
+      - name: Drop in agent145 spec (into mastodon checkout only)
+        run: |
+          cp agent145-mastodon/agent145_spec.rb mastodon-src/spec/requests/api/v1/agent145_bookmarks_block_spec.rb
+          git -C mastodon-src rev-parse HEAD
+          git -C mastodon-src status --short | head -20
+
+      - name: Install system dependencies (upstream setup-ruby set)
+        run: |
+          printf "https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:3\n" | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y -qq libidn11-dev libvips42 libheif-plugin-aomdec libheif-plugin-libde265 ffmpeg imagemagick libpq-dev
+
+      - name: Set up Ruby 4.0.10
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0 (upstream pin)
+        with:
+          ruby-version: "4.0.10"
+
+      - name: Cache bundle
+        uses: actions/cache@v4
+        with:
+          path: mastodon-src/vendor/bundle
+          key: agent145-gems-${{ hashFiles('mastodon-src/Gemfile.lock') }}
+          restore-keys: |
+            agent145-gems-
+
+      - name: Bundle install (test group, cache above)
+        working-directory: mastodon-src
+        run: |
+          gem install bundler -v 4.1.1 --no-document
+          bundle config set --local path vendor/bundle
+          bundle config set --local frozen true
+          bundle install --jobs 4 --retry 3
+          bundle check
+
+      - name: Load database schema (upstream db:setup + db:test:prepare)
+        working-directory: mastodon-src
+        run: |
+          bin/rails db:setup
+          bin/rails db:test:prepare
+
+      - name: Run sanity bookmarks/favourites specs + agent145 spec
+        working-directory: mastodon-src
+        run: |
+          set -o pipefail
+          bundle exec rspec spec/requests/api/v1/bookmarks_spec.rb spec/requests/api/v1/favourites_spec.rb spec/requests/api/v1/agent145_bookmarks_block_spec.rb -fd 2>&1 | tee "$GITHUB_WORKSPACE/agent145-rspec.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent145 mastodon C2"
+            cat mastodon-src/agent145_results.txt 2>/dev/null || echo "AGENT145_RESULTS_FILE_MISSING"
+            grep -h "AGENT145_" agent145-rspec.log 2>/dev/null | head -40 || true
+            grep -hE "[0-9]+ (passed|failed|error|examples)" agent145-rspec.log 2>/dev/null | tail -3 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload rspec log + results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent145-mastodon-log
+          path: |
+            agent145-rspec.log
+            mastodon-src/agent145_results.txt
+          if-no-files-found: ignore
