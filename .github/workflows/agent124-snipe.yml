@@ -112,5 +112,6 @@ jobs:
           path: |
             agent124-test.log
             agent124-sanity.log
+            snipe-src/storage/logs/agent124-results.log
           if-no-files-found: ignore
           retention-days: 7

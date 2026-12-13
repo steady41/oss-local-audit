@@ -6,7 +6,6 @@ use App\Helpers\Helper;
 use App\Models\Accessory;
 use App\Models\Company;
 use App\Models\User;
-use Illuminate\Support\Facades\Auth;
 use Tests\TestCase;
 
 class Agent124LowStockFmcsTest extends TestCase
@@ -39,7 +38,7 @@ class Agent124LowStockFmcsTest extends TestCase
         $yn = fn ($b) => $b ? 'yes' : 'no';
 
         // --- Helper as UA (company A) ---
-        Auth::login($userA);
+        $this->actingAs($userA);
         $helperAsA = Helper::checkLowInventory();
         $accNamesAsA = collect($helperAsA)->where('type', 'accessories')->pluck('name')->values()->all();
         $bInA = in_array('ZZMARKER-124', $accNamesAsA, true);
@@ -83,14 +82,14 @@ class Agent124LowStockFmcsTest extends TestCase
         }
 
         // --- Helper as UB (company B owner sanity) ---
-        Auth::login($userB);
+        $this->actingAs($userB);
         $helperAsB = Helper::checkLowInventory();
         $accNamesAsB = collect($helperAsB)->where('type', 'accessories')->pluck('name')->values()->all();
         $bInB = in_array('ZZMARKER-124', $accNamesAsB, true);
         $aInB = in_array('ZZCONTROL-124-A', $accNamesAsB, true);
 
         $countsByType = collect($helperAsA)->countBy('type')->toArray();
-        fwrite(STDERR, "\nAGENT124_RESULTS b_in_A_lowstock=".$yn($bInA)
+        $resultLine = "\nAGENT124_RESULTS b_in_A_lowstock=".$yn($bInA)
             ." a_in_A_lowstock=".$yn($aInA)
             ." b_in_A_api=".$yn($bInAApi)." a_in_A_api=".$yn($aInAApi)." api_status=".$apiStatus
             ." b_in_B_lowstock=".$yn($bInB)." a_in_B_lowstock=".$yn($aInB)
@@ -100,13 +99,13 @@ class Agent124LowStockFmcsTest extends TestCase
             ." helper_by_type_asA=".json_encode($countsByType)
             ." names_accessories_asA=".implode('|', $accNamesAsA)
             ." names_accessories_asB=".implode('|', $accNamesAsB)
-            ." names_api_asA=".implode('|', $apiNames)."\n");
-        if ($sqlLine !== '') {
-            fwrite(STDERR, $sqlLine."\n");
-        }
-        if ($bindingsLine !== '') {
-            fwrite(STDERR, $bindingsLine."\n");
-        }
+            ." names_api_asA=".implode('|', $apiNames);
+        $allLines = $resultLine."\n"
+            .($sqlLine !== '' ? $sqlLine."\n" : '')
+            .($bindingsLine !== '' ? $bindingsLine."\n" : '');
+        fwrite(STDERR, $allLines);
+        fwrite(STDOUT, $allLines);
+        @file_put_contents(storage_path('logs/agent124-results.log'), $allLines, FILE_APPEND);
 
         // Sanity controls only: hypothesis boolean (B marker seen by A) is
         // reported via AGENT124_RESULTS above, not asserted, so the run
