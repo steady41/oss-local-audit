@@ -77,8 +77,9 @@ jobs:
           composer -n require --ignore-platform-reqs phpunit/phpunit:^9
           rm -fr htdocs/includes/phpunit/php-code-coverage/src/Report/Html/Renderer/Template/js || true
           echo "$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin" >> "$GITHUB_PATH"
-          ls htdocs/includes/bin || ls vendor/bin || find "$GITHUB_WORKSPACE/dolibarr/htdocs/includes" -maxdepth 2 -name phpunit -type f | head -3
-          htdocs/includes/bin/phpunit --version | head -1
+          echo "$GITHUB_WORKSPACE/dolibarr/vendor/bin" >> "$GITHUB_PATH"
+          ls htdocs/includes/bin 2>/dev/null || ls vendor/bin
+          if [ -x htdocs/includes/bin/phpunit ]; then htdocs/includes/bin/phpunit --version | head -1; elif [ -x vendor/bin/phpunit ]; then vendor/bin/phpunit --version | head -1; fi
 
       - name: Setting up database (v24 demo dump)
         working-directory: dolibarr
@@ -186,8 +187,10 @@ jobs:
           AGENT134_RESULTS: ${{ github.workspace }}/dolibarr/agent134-results.txt
         run: |
           set +e
-          export PATH="$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin:$PATH"
-          PHPUNIT_BIN="$(command -v phpunit || echo htdocs/includes/bin/phpunit)"
+          export PATH="$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin:$GITHUB_WORKSPACE/dolibarr/vendor/bin:$PATH"
+          PHPUNIT_BIN="$(command -v phpunit || true)"
+          if [ -z "$PHPUNIT_BIN" ] && [ -x htdocs/includes/bin/phpunit ]; then PHPUNIT_BIN="htdocs/includes/bin/phpunit"; fi
+          if [ -z "$PHPUNIT_BIN" ] && [ -x vendor/bin/phpunit ]; then PHPUNIT_BIN="vendor/bin/phpunit"; fi
           echo "PHPUNIT_BIN=$PHPUNIT_BIN"
           "$PHPUNIT_BIN" --version | head -2
           PHPUNIT_DISABLE_SOURCE_SCAN=1 "$PHPUNIT_BIN" -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIInvoicePaymentTest.php > ../sanity134.log 2>&1
