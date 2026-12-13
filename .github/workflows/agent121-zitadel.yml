@@ -54,6 +54,9 @@ jobs:
       - name: Set up pnpm + Node (upstream generate prerequisites)
         uses: pnpm/action-setup@v4
         with:
+          # Fix iteration 2 (run 49100448248): action-setup ran at audit-repo
+          # root (no package.json there); pin zitadel's packageManager version.
+          version: 10.30.3
           run_install: false
 
       - name: Set up Node.js
