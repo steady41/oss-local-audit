@@ -22,7 +22,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
           (cd "$RUNNER_TEMP" && grep " $TURBO_ASSET\$" SHA256SUMS | sha256sum -c -)
           tar_sha=$(sha256sum "$RUNNER_TEMP/$TURBO_ASSET" | cut -d' ' -f1)
-          echo "turbo tar.gz sha256_prefix=${tar_sha:0:12} full=${tar_sha}" | tee outputs-turbo-hash/turbo-sha.txt
+          echo "turbo tar.gz sha256_prefix=${tar_sha:0:12}" | tee outputs-turbo-hash/turbo-sha.txt
           tar -xzf "$RUNNER_TEMP/$TURBO_ASSET" -C "$RUNNER_TEMP/turbo-bin"
           BIN=$(find "$RUNNER_TEMP/turbo-bin" -type f -name turbo | head -n1)
           test -n "$BIN" || { echo "turbo binary not found in tarball:"; find "$RUNNER_TEMP/turbo-bin" | head -50; exit 1; }
