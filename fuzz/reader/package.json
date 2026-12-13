@@ -1,6 +1,9 @@
 {
+  "private": true,
   "dependencies": {
-    "jsdom": "20.0.3",
-    "dompurify": "3.5.1"
+    "@automattic/calypso-url": "file:./vendor/calypso-url",
+    "debug": "^4.4.3",
+    "dompurify": "3.5.1",
+    "jsdom": "20.0.3"
   }
 }

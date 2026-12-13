@@ -2,9 +2,9 @@
 // Faithful copies: makeEmbedsSafe+iframeIsAllowed lists/logic (calypso-url getUrlParts ~ URL hostname),
 // detectMedia/detectEmbed/getAutoplayIframe (getEmbedMetadata stubbed to youtube/vimeo/videopress/pocketcasts host match).
 // Real imported: removeStyles, removeElementsBySelector(+removeNoscript), removeEventHandlers (no alias imports in those files).
-import fs from 'node:fs'; import {createRequire} from 'node:module'; import {pathToFileURL} from 'node:url';
+import fs from 'node:fs'; import {createRequire} from 'node:module'; import {pathToFileURL, fileURLToPath} from 'node:url';
 const require=createRequire(import.meta.url); const {JSDOM}=require('jsdom');
-const REPO='/home/steady/bugbounty/automattic/01-recon/wp-calypso/client/lib/post-normalizer/';
+const REPO=fileURLToPath(new URL('./vendor/post-normalizer/',import.meta.url));
 const win=(new JSDOM('<!doctype html><html><body></body></html>',{url:'https://wordpress.com/'})).window;
 global.Element=win.Element; global.Node=win.Node;
 const removeStyles=(await import(pathToFileURL(REPO+'rule-content-remove-styles.js').href)).default;

@@ -21,9 +21,7 @@ jobs:
           node-version: "24"
       - name: Install deps
         working-directory: fuzz/reader
-        run: |
-          npm init -y >/dev/null 2>&1 || true
-          npm install --no-audit --no-fund jsdom@20.0.3 dompurify@3.5.1
+        run: npm install --no-audit --no-fund
       - name: Run harness
         working-directory: fuzz/reader
         run: node ${{ inputs.script }} 2>&1 | tee harness-output.txt

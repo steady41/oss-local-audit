@@ -1,12 +1,13 @@
 // LOCAL ONLY. FULL Reader posts pipeline via vendored+patched post-normalizer (originals untouched).
 import fs from 'node:fs'; import vm from 'node:vm';
-import { createRequire } from 'node:module'; import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module'; import { pathToFileURL, fileURLToPath } from 'node:url';
 const require=createRequire(import.meta.url); const {JSDOM}=require('jsdom');
-const REPO='/home/steady/bugbounty/automattic/01-recon/wp-calypso'; const V='/home/steady/bugbounty/automattic/03-evidence/agent3/fuzz-env/vendor/post-normalizer';
+const V=fileURLToPath(new URL('./vendor/post-normalizer/',import.meta.url));
+const FIXTURES=fileURLToPath(new URL('./fixtures/malformed-html-fixtures.js',import.meta.url));
 const inert=new JSDOM('<!doctype html><html><body></body></html>',{url:'https://example.com/2024/post/'});
 globalThis.window=inert.window; globalThis.document=inert.window.document; globalThis.DOMParser=inert.window.DOMParser; globalThis.Element=inert.window.Element;
-const imp=async(f)=>(await import(pathToFileURL(V+'/'+f).href)).default;
-const named=async(f,n)=>(await import(pathToFileURL(V+'/'+f).href))[n];
+const imp=async(f)=>(await import(pathToFileURL(V+f).href)).default;
+const named=async(f,n)=>(await import(pathToFileURL(V+f).href))[n];
 // contentDomRules order verbatim from client/reader/data/post/normalization/index.js:131-148
 const contentDomRules=[
  await imp('rule-content-convert-videopress-blocks.js'),
@@ -83,7 +84,7 @@ function runSet(label,cases,isFx){
  return {pass,per,samples};
 }
 // fixtures
-const fxSrc=fs.readFileSync(REPO+'/client/lib/plugins/malformed-html-fixtures.js','utf8').replace('export default','module.exports =');
+const fxSrc=fs.readFileSync(FIXTURES,'utf8').replace('export default','module.exports =');
 const sb={module:{exports:null}}; vm.runInNewContext(fxSrc,sb); const fixtures=sb.module.exports;
 console.log('fixtures='+fixtures.length+' payloads='+fixtures.filter(f=>f&&f.payload).length);
 runSet('fixtures-postsFULL',fixtures,true);

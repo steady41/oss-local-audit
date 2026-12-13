@@ -1,9 +1,10 @@
 // LOCAL ONLY benign-marker corpus. No network (jsdom resources off).
 import fs from 'node:fs'; import vm from 'node:vm';
-import { createRequire } from 'node:module'; import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module'; import { pathToFileURL, fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { JSDOM } = require('jsdom'); const DOMPurifyFactory = require('dompurify');
-const REPO='/home/steady/bugbounty/automattic/01-recon/wp-calypso';
+const VENDOR=fileURLToPath(new URL('./vendor/post-normalizer/',import.meta.url));
+const FIXTURES=fileURLToPath(new URL('./fixtures/malformed-html-fixtures.js',import.meta.url));
 const dom = new JSDOM('<!doctype html><html><body></body></html>',{url:'https://wordpress.com/',runScripts:'outside-only'});
 const {window}=dom; const DOMPurify=DOMPurifyFactory(window);
 let jsdomErrors=0; const verrs=[];
@@ -68,7 +69,7 @@ function check(html){
   return [...hits];
 }
 // ---------- corpus ----------
-const fxSrc=fs.readFileSync(REPO+'/client/lib/plugins/malformed-html-fixtures.js','utf8').replace('export default','module.exports =');
+const fxSrc=fs.readFileSync(FIXTURES,'utf8').replace('export default','module.exports =');
 const sb={module:{exports:null}}; vm.runInNewContext(fxSrc,sb); const fixtures=sb.module.exports;
 const M='MARKER'; // benign marker only
 const gen={
@@ -167,14 +168,14 @@ console.log('jsdomErrors(capped5)='+jsdomErrors+' '+JSON.stringify(verrs));
 // ---- (b) post-normalizer plain-JS import attempts (same-file, no aliases resolved) ----
 const files=['rule-content-remove-event-handlers.js','rule-content-remove-elements-by-selector.js','rule-content-make-links-safe.js','rule-content-make-embeds-safe.js','utils/safe-link.js','utils/iframe-is-allowed.js','rule-with-content-dom.js'];
 for(const f of files){
-  try{ const m=await import(pathToFileURL(REPO+'/client/lib/post-normalizer/'+f).href); console.log('IMPORT_OK '+f+' exports='+Object.keys(m).join(',')); }
+  try{ const m=await import(pathToFileURL(VENDOR+f).href); console.log('IMPORT_OK '+f+' exports='+Object.keys(m).join(',')); }
   catch(e){ console.log('IMPORT_FAIL '+f+' :: '+String(e).split('\n').slice(0,3).join(' | ').slice(0,400)); }
 }
 // (b2) REAL imported removers only (scripting-off inert doc, no embeds/links/images/styles,
 // no serializeSafely loop) -> partial-post metrics; gaps here are pipeline-subset, NOT findings.
 try{
-  const rm=(await import(pathToFileURL(REPO+'/client/lib/post-normalizer/rule-content-remove-elements-by-selector.js').href));
-  const reh=(await import(pathToFileURL(REPO+'/client/lib/post-normalizer/rule-content-remove-event-handlers.js').href)).default;
+  const rm=(await import(pathToFileURL(VENDOR+'rule-content-remove-elements-by-selector.js').href));
+  const reh=(await import(pathToFileURL(VENDOR+'rule-content-remove-event-handlers.js').href)).default;
   const inert=new JSDOM('<!doctype html><html><body></body></html>',{url:'https://wordpress.com/'});
   const idoc=inert.window.document;
   const runReal=(cases,isFx,label)=>{ let pass=0; const per={}; const samp=[];
