@@ -1,0 +1,101 @@
+name: agent206-mealie-share-verify
+
+# LOCAL OSS AUDIT verification only (agent206, from agent196 plausible-1):
+# POST /api/shared/recipes (mealie/routes/shared/__init__.py:33-42) checks
+# group membership only -- no owner/can_update/locked/public check, client-set
+# far-future expires_at. Hypothesis: plain member household A mints public
+# link to household B locked/private recipe in same group; unauthenticated
+# GET /api/recipes/shared/{token} returns full recipe (ZZMARKER206).
+# Cross-group 404 is already tested upstream (trust boundary = group).
+# Upstream mealie @4058f88 .github/workflows/test-backend.yml: mise python
+# 3.14 + uv 0.13.13, UV_FROZEN=1, apt libsasl2-dev libldap2-dev libssl-dev,
+# uv sync --group dev (sqlite variant; pyproject requires-python >=3.14,<3.15),
+# uv run pytest (tests/conftest.py: PRODUCTION/TESTING=True, sqlite .temp).
+# No prod, no secrets. Booleans only; token values never printed (hash/len).
+on:
+  workflow_dispatch:
+    inputs:
+      mealie_ref:
+        description: "mealie ref to check out"
+        required: true
+        default: "4058f88d38293e5044b5dc50397ab52aaaf869b7"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent206-mealie-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  share:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      UV_FROZEN: "1"
+      DB_ENGINE: "sqlite"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout mealie @ ref (into mealie-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: mealie-recipes/mealie
+          ref: ${{ inputs.mealie_ref }}
+          path: mealie-src
+          persist-credentials: false
+
+      - name: Drop in agent206 test (into mealie-src checkout only)
+        run: |
+          cp tests-agent206-mealie/test_recipe_share_tokens_agent206.py \
+            mealie-src/tests/integration_tests/user_recipe_tests/test_recipe_share_tokens_agent206.py
+          git -C mealie-src rev-parse HEAD
+
+      - name: Set up Python 3.14 (upstream mise.toml python = 3.14.10)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install uv (upstream mise uv)
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install system libs + Python deps (upstream test-backend.yml)
+        working-directory: mealie-src
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsasl2-dev libldap2-dev libssl-dev
+          uv --version || true
+          python3 --version || python --version
+          uv sync --group dev --frozen --python 3.14
+          uv run python --version
+
+      - name: Run sanity test_recipe_share_tokens.py (upstream, sqlite test DB)
+        working-directory: mealie-src
+        run: |
+          set -o pipefail
+          uv run pytest tests/integration_tests/user_recipe_tests/test_recipe_share_tokens.py -v -s -p no:cacheprovider 2>&1 | tee "$GITHUB_WORKSPACE/agent206-sanity.log"
+
+      - name: Run agent206 locked/private cross-household share test
+        working-directory: mealie-src
+        run: |
+          set -o pipefail
+          uv run pytest tests/integration_tests/user_recipe_tests/test_recipe_share_tokens_agent206.py -v -s -p no:cacheprovider 2>&1 | tee "$GITHUB_WORKSPACE/agent206-test.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent206 mealie share-token verify"
+            grep -h "AGENT206_RESULTS" agent206-test.log || echo "AGENT206_RESULTS not found (see log)"
+            grep -hE "([0-9]+ (passed|failed|error)|^FAILED|^ERROR)" agent206-sanity.log agent206-test.log | tail -5 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent206-mealie-log
+          path: |
+            agent206-sanity.log
+            agent206-test.log
+          if-no-files-found: ignore
