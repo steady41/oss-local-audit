@@ -21,7 +21,11 @@ LOGIN_CODE=$(curl -s -c "$JAR" -b "$JAR" --max-time 30 -w '%{http_code}' \
   -o "$R/login-response.html" "$WP_URL/wp-login.php")
 echo "login_http=$LOGIN_CODE cookies=$(grep -c wordpress_logged_in "$JAR" || true) login_resp_bytes=$(wc -c < "$R/login-response.html")"
 
-PAGE_CODE=$(curl -s -b "$JAR" --max-time 30 -w '%{http_code}' -o "$R/admin-page.html" \
+curl -s -b "$JAR" --max-time 30 -D "$R/admin-headers.txt" -o /dev/null \
+  "$WP_URL/wp-admin/admin.php?page=mailpoet-subscribers"
+grep -i '^location:' "$R/admin-headers.txt" | sed 's/^/admin_redirect=/' | head -c 500; echo
+# follow whatever interstitial redirect WP/Woo issues, then keep the final page
+PAGE_CODE=$(curl -s -L -b "$JAR" --max-time 30 -w '%{http_code} %{url_effective}' -o "$R/admin-page.html" \
   "$WP_URL/wp-admin/admin.php?page=mailpoet-subscribers")
 echo "admin_page_http=$PAGE_CODE"
 
