@@ -1,0 +1,106 @@
+name: agent132-firefly-c1-verify
+
+# Agent132: Firefly III @37bd1f6 C1 - DELETE /api/v1/data/purge unscoped Note purge.
+# Upstream has NO test workflow in .github/workflows at this ref (only label/release/etc);
+# phpunit.xml pins sqlite + testing env, .env.testing present, TestCase uses
+# RefreshDatabase + seed. We mirror that: sqlite :memory:, no DB service.
+# No prod, no submissions, no real secrets; ephemeral in-runner test users only.
+on:
+  push:
+    branches: [agent132-firefly]
+  workflow_dispatch:
+    inputs:
+      firefly_ref:
+        description: "firefly-iii ref to check out"
+        required: true
+        default: "37bd1f624c17b86228906d2facac76040c11af2d"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent132-firefly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_ENV: testing
+  DB_CONNECTION: sqlite
+  DB_DATABASE: ":memory:"
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout firefly-iii @ pinned ref
+        uses: actions/checkout@v4
+        with:
+          repository: firefly-iii/firefly-iii
+          ref: ${{ inputs.firefly_ref || '37bd1f624c17b86228906d2facac76040c11af2d' }}
+          path: firefly-src
+          persist-credentials: false
+
+      - name: Set up PHP 8.5 (composer.json requires >=8.5)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.5"
+          extensions: bcmath, curl, fileinfo, intl, mbstring, openssl, pdo, sqlite3, xml, tokenizer, zip
+          tools: composer:v2
+          coverage: none
+
+      - name: Drop in agent132 test + show refs
+        run: |
+          mkdir -p firefly-src/tests/integration/Api/Data
+          cp tests-firefly-c1/PurgeControllerVerifyTest.php firefly-src/tests/integration/Api/Data/PurgeControllerVerifyTest.php
+          git -C firefly-src rev-parse HEAD
+          php -v | head -1
+          composer --version | head -1
+
+      - name: Install deps (upstream composer.json)
+        working-directory: firefly-src
+        run: |
+          cp .env.testing .env
+          composer install --no-interaction --prefer-dist --no-progress 2>&1 | tail -20
+          php artisan --version 2>&1 | head -2
+          php artisan route:list --name=purge 2>&1 | head -20 || true
+
+      - name: Passport keys (ephemeral, existence only)
+        working-directory: firefly-src
+        run: |
+          php artisan passport:keys --force 2>&1 | tail -5 || echo "passport:keys failed (actingAs api guard does not need real token)"
+          ls storage/oauth-public.key storage/oauth-private.key >/dev/null 2>&1 && echo "oauth_keys_present=true" || echo "oauth_keys_present=false"
+
+      - name: Sanity - upstream Api integration test (non-gating)
+        continue-on-error: true
+        working-directory: firefly-src
+        run: |
+          set -o pipefail
+          vendor/bin/phpunit --filter AboutControllerTest tests/integration/Api/System/AboutControllerTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent132-sanity.log"; echo "sanity_exit=${PIPESTATUS[0]}"
+
+      - name: Agent132 C1 purge test
+        working-directory: firefly-src
+        run: |
+          set -o pipefail
+          vendor/bin/phpunit --filter PurgeControllerVerifyTest tests/integration/Api/Data/PurgeControllerVerifyTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent132-test.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent132 firefly C1"
+            grep -h "AGENT132_RESULTS" agent132-test.log 2>/dev/null || echo "AGENT132_RESULTS not found (see log)"
+            grep -hE "OK \(|Tests: |FAILURES|ERRORS" agent132-test.log 2>/dev/null | tail -2 || true
+            grep -hE "OK \(|Tests: |FAILURES|ERRORS" agent132-sanity.log 2>/dev/null | tail -2 || echo "sanity log missing" | true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent132-firefly-logs
+          path: |
+            agent132-test.log
+            agent132-sanity.log
+          if-no-files-found: ignore
