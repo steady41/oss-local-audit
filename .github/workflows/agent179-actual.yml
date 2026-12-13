@@ -1,0 +1,83 @@
+name: agent179-actual-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent179 ACTUAL-C1, from agent176 TOP):
+# per-file handlers in actual-server src/app-sync.js check only valid session +
+# file exists (FilesService.get, no userId); get-user-file-info/user-get-key leak
+# groupId/keyId; BASIC non-grantee predicted sync/download next: other user's file.
+# No prod, no secrets in repo/logs; test tokens are upstream jest.global-setup
+# ephemeral fixtures. Mirrors upstream actualbudget/actual-server@7bd499c
+# .github/workflows/test.yml: node 18, yarn (packageManager yarn@4.3.1),
+# jest global setup. Runs upstream src/app-sync.test.js sanity + added test.
+on:
+  workflow_dispatch:
+    inputs:
+      actual_ref:
+        description: "actual-server ref to check out"
+        required: true
+        default: "7bd499c5be758c47958e351fa62faf91e0bc2b80"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent179-actual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout actual-server @ ref (into actual-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: actualbudget/actual-server
+          ref: ${{ inputs.actual_ref }}
+          path: actual-src
+          persist-credentials: false
+
+      - name: Drop in agent179 C1 test (into actual-src checkout only)
+        run: |
+          cp tests-actual-c1/app-sync-agent179.test.js \
+            actual-src/src/app-sync-agent179.test.js
+          git -C actual-src rev-parse HEAD
+          git -C actual-src status --short | head -20
+
+      - name: Set up Node 18 (per upstream .node-version / test.yml)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      - name: Install dependencies (yarn per package.json yarn@4.3.1)
+        working-directory: actual-src
+        run: |
+          corepack enable
+          yarn --version
+          yarn install --immutable
+
+      - name: Run upstream app-sync sanity + agent179 C1 matrix
+        working-directory: actual-src
+        run: |
+          set -o pipefail
+          NODE_ENV=test NODE_OPTIONS='--experimental-vm-modules --trace-warnings' \
+            yarn jest src/app-sync.test.js src/app-sync-agent179.test.js \
+              --runInBand --coverage=false 2>&1 | tee "$GITHUB_WORKSPACE/agent179-jest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent179 actual C1"
+            grep -h "AGENT179_RESULTS" agent179-jest.log || echo "AGENT179_RESULTS not found (see log)"
+            grep -hE "Tests:.*(passed|failed)" agent179-jest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload jest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent179-actual-c1-log
+          path: agent179-jest.log
+          if-no-files-found: ignore
