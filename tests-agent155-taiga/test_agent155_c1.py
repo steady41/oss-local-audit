@@ -66,7 +66,14 @@ def test_agent155_taiga_c1(client):
 
     status_a = f.UserStoryStatusFactory.create(project=proj_a)
     proj_a.default_us_status = status_a
+    # US.save() creates RolePoints(points=project.default_points) for computable
+    # roles; a None points_id breaks attach_role_points JSON on GET/PATCH
+    # (iter1 DataError {"5":}). Mirror factories.create_userstory helper.
+    proj_a.default_points = f.PointsFactory.create(project=proj_a)
     proj_a.save()
+    proj_b.default_points = f.PointsFactory.create(project=proj_b)
+    proj_b.default_us_status = f.UserStoryStatusFactory.create(project=proj_b)
+    proj_b.save()
 
     issue_b = f.IssueFactory.create(
         project=proj_b, owner=victim, subject=MARKER_ISSUE, milestone=None,
