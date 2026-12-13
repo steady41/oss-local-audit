@@ -3,9 +3,10 @@ name: agent101-outline-attach-verify
 # LOCAL OSS AUDIT verification only (agent94 C1): outline/outline @59f2b00
 # attachments.redirect same-team no-read access. No prod Outline contact,
 # no submissions, no real secrets (upstream .env.test/CI dummy values only,
-# ephemeral postgres/redis service containers). Storage S3 is mocked by
-# upstream test setup (getSignedUrl -> http://s3mock); harness-level HTTP
-# via Outline TestServer/supertest-equivalent only, no real S3 object fetch.
+# ephemeral postgres/redis service containers). Storage follows upstream
+# test setup (.env.test FILE_STORAGE=local: signed URL is app-local
+# /api/files.get?sig=..., no S3); harness-level HTTP via Outline TestServer
+# only, redirect followed manually-off, no object fetch.
 on:
   workflow_dispatch:
     inputs:

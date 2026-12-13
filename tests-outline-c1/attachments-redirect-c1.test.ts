@@ -2,8 +2,10 @@
 // Agent101 C1 verify (outline/outline @59f2b00): attachments.redirect
 // same-team user without document read access. Adapted from
 // server/routes/api/attachments/attachments.test.ts (#attachments.redirect).
-// Storage is mocked via vi.mock("@server/storage/files") (getSignedUrl -> http://s3mock),
-// exactly as the upstream attachments.test.ts does; no real S3 object is fetched.
+// Storage follows upstream attachments.test.ts (vi.mock("@server/storage/files"));
+// with .env.test FILE_STORAGE=local the signed URL is the app's own
+// /api/files.get?sig=... endpoint (LocalStorage), not S3. No object is fetched
+// (redirect:"manual"); this proves only the 302 signed-URL issuance.
 import {
   buildAttachment,
   buildCollection,
@@ -51,7 +53,7 @@ describe("agent101 C1 attachments.redirect", () => {
       `AGENT101|owner_redirect|status=${res.status}|location=${loc}`
     );
     expect(res.status).toEqual(302);
-    expect(loc).toContain("http://s3mock");
+    expect(loc).toContain("/api/files.get?sig=");
   });
 
   it("attacker same-team member WITHOUT doc read gets 302 (C1 bug cell)", async () => {
@@ -79,7 +81,7 @@ describe("agent101 C1 attachments.redirect", () => {
     // Pre-fix vulnerable behaviour: 302 despite no document read.
     // If the smallest fix (authorize read on parent) lands, this becomes 403.
     expect(res.status).toEqual(302);
-    expect(loc).toContain("http://s3mock");
+    expect(loc).toContain("/api/files.get?sig=");
   });
 
   it("attacker same-team viewer WITHOUT doc read gets 302 (C1 bug cell)", async () => {
@@ -95,7 +97,7 @@ describe("agent101 C1 attachments.redirect", () => {
       `AGENT101|attacker_viewer_redirect|status=${res.status}|location=${loc}`
     );
     expect(res.status).toEqual(302);
-    expect(loc).toContain("http://s3mock");
+    expect(loc).toContain("/api/files.get?sig=");
   });
 
   it("attacker attachments.list control is denied/empty", async () => {
