@@ -1,0 +1,128 @@
+name: agent182-bookwyrm-c4c5-verify
+
+# LOCAL OSS AUDIT verification only (agent182; agent170 BOOKWYRM C4+C5):
+# list-curate POST missing raise_not_editable; get-started shelve by any shelf id.
+# Push-triggered on agent174-bookwyrm for agent182 paths only (dispatch
+# requires the workflow on the default branch). Mirrors the agent174/175
+# workflow setup: bookwyrm @ 99ffe50, py3.11, postgres:17+redis services,
+# pip install --group main --group dev, cp .env.example .env,
+# compile_themes + collectstatic, targeted pytest. Booleans/status only.
+# The agent174 workflow was also extended to run this test file.
+on:
+  push:
+    branches: [agent174-bookwyrm]
+    paths:
+      - ".github/workflows/agent182-bookwyrm-c4c5.yml"
+      - ".github/workflows/agent174-bookwyrm.yml"
+      - "agent182-bookwyrm/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent182-bookwyrm-c4c5-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  POSTGRES_HOST: 127.0.0.1
+  PGPORT: 5432
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: hunter2
+  POSTGRES_DB: github_actions
+  SECRET_KEY: beepbeep
+  EMAIL_HOST_USER: ""
+  EMAIL_HOST_PASSWORD: ""
+
+jobs:
+  c4c5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: hunter2
+          POSTGRES_DB: github_actions
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout bookwyrm @ ref (into bookwyrm-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: mouse-reeve/bookwyrm
+          ref: "99ffe50c970826ea2398139cfecfe9658477e847"
+          path: bookwyrm-src
+          persist-credentials: false
+
+      - name: Drop in agent182 C4/C5 test (into bookwyrm checkout only)
+        run: |
+          cp agent182-bookwyrm/test_agent182_bookwyrm_c4c5.py \
+            bookwyrm-src/bookwyrm/tests/views/test_agent182_bookwyrm_c4c5.py
+          git -C bookwyrm-src rev-parse HEAD
+          git -C bookwyrm-src status --short | head -20
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        working-directory: bookwyrm-src
+        run: |
+          python -m pip install --upgrade "pip>=25.1.0"
+          pip install --group main --group dev
+          pip install pytest-github-actions-annotate-failures
+
+      - name: Set up .env
+        working-directory: bookwyrm-src
+        run: cp .env.example .env
+
+      - name: Compile themes and collect statics
+        working-directory: bookwyrm-src
+        run: |
+          python ./manage.py compile_themes
+          python ./manage.py collectstatic --no-input
+
+      - name: Run sanity curate/get-started tests + agent182 C4/C5 matrix
+        working-directory: bookwyrm-src
+        run: |
+          set -o pipefail
+          pytest -o addopts='' -p no:cacheprovider -s \
+            bookwyrm/tests/views/lists/test_curate.py \
+            bookwyrm/tests/views/test_get_started.py \
+            bookwyrm/tests/views/test_agent182_bookwyrm_c4c5.py \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent182-pytest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent182 bookwyrm C4/C5"
+            grep -h "AGENT182_RESULTS" agent182-pytest.log || echo "AGENT182_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent182-pytest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent182-bookwyrm-c4c5-log
+          path: agent182-pytest.log
+          if-no-files-found: ignore

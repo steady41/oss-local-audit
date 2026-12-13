@@ -78,6 +78,8 @@ jobs:
             bookwyrm-src/bookwyrm/tests/views/imports/test_agent174_bookwyrm_c1.py
           cp agent175-bookwyrm/test_agent175_bookwyrm_c2c3.py \
             bookwyrm-src/bookwyrm/tests/views/imports/test_agent175_bookwyrm_c2c3.py
+          cp agent182-bookwyrm/test_agent182_bookwyrm_c4c5.py \
+            bookwyrm-src/bookwyrm/tests/views/test_agent182_bookwyrm_c4c5.py
           git -C bookwyrm-src rev-parse HEAD
           git -C bookwyrm-src status --short | head -20
 
@@ -112,6 +114,7 @@ jobs:
             bookwyrm/tests/views/imports/test_import_troubleshoot.py \
             bookwyrm/tests/views/imports/test_agent174_bookwyrm_c1.py \
             bookwyrm/tests/views/imports/test_agent175_bookwyrm_c2c3.py \
+            bookwyrm/tests/views/test_agent182_bookwyrm_c4c5.py \
             2>&1 | tee "$GITHUB_WORKSPACE/agent174-pytest.log"
 
       - name: Job summary (booleans only)
@@ -121,6 +124,7 @@ jobs:
             echo "## agent174 bookwyrm C1"
             grep -h "AGENT174_RESULTS" agent174-pytest.log || echo "AGENT174_RESULTS not found (see log)"
             grep -h "AGENT175_RESULTS" agent174-pytest.log || echo "AGENT175_RESULTS not found (see log)"
+            grep -h "AGENT182_RESULTS" agent174-pytest.log || echo "AGENT182_RESULTS not found (see log)"
             grep -hE "[0-9]+ (passed|failed|error)" agent174-pytest.log | tail -1 || true
           } >> "$GITHUB_STEP_SUMMARY"
 
