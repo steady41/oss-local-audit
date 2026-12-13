@@ -1,0 +1,96 @@
+name: agent191-olivetin-c2-verify
+
+# LOCAL OSS AUDIT verification only (agent191 OLIVETIN-C2, from agent181):
+# IdP/JWT group arrays are joined with the configured separator
+# unsanitized (otoauth2 restapi_auth_oauth2.go:578-621, getGroupField at
+# :536; otjwt/jwt.go:236-266) and later re-split
+# (authpublic/authenticateduser.go:48-79). A single IdP group element
+# "x admins" (default separator) becomes groups [x, admins].
+# Caveat: requires an IdP allowing group names containing the separator
+# (self-service IdP groups). No prod, no secrets.
+# Mirrors upstream OliveTin/OliveTin@f3f581b service/go.mod (go 1.26.7,
+# actions/setup-go go-version-file per upstream build-and-release.yml)
+# and upstream test entry (service/Makefile unittests: go test ./...
+# from service/; here scoped to otoauth2 + acl), as agent186 harness.
+on:
+  workflow_dispatch:
+    inputs:
+      olivetin_ref:
+        description: "OliveTin ref to check out"
+        required: true
+        default: "f3f581b4d59c9cd8d30214b00531651aba0fdf30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent191-olivetin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout OliveTin @ ref (into olivetin-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: OliveTin/OliveTin
+          ref: ${{ inputs.olivetin_ref }}
+          path: olivetin-src
+          persist-credentials: false
+
+      - name: Set up Go (per upstream service/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'olivetin-src/service/go.mod'
+          cache: true
+          cache-dependency-path: |
+            olivetin-src/service/go.mod
+            olivetin-src/service/go.sum
+
+      - name: Show upstream ref + Go version
+        working-directory: olivetin-src/service
+        run: |
+          git -C "$GITHUB_WORKSPACE/olivetin-src" rev-parse HEAD
+          go version
+          head -5 go.mod
+
+      - name: Run existing otoauth2 + acl tests (sanity, upstream entry scoped)
+        working-directory: olivetin-src/service
+        run: |
+          set -o pipefail
+          go test ./internal/auth/otoauth2/... ./internal/acl/... -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent191-oauth2-sanity.log"
+
+      - name: Drop in agent191 C2 test (into olivetin-src checkout only)
+        run: |
+          cp tests-olivetin-c2/restapi_auth_oauth2_agent191_c2_test.go \
+            olivetin-src/service/internal/auth/otoauth2/restapi_auth_oauth2_agent191_c2_test.go
+          git -C olivetin-src status --short | head -20
+
+      - name: Run agent191 C2 test
+        working-directory: olivetin-src/service
+        run: |
+          set -o pipefail
+          go test ./internal/auth/otoauth2/ -run TestAgent191OliveTinC2GroupSeparatorInjection -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent191-c2.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent191 olivetin C2"
+            grep -h "AGENT191_RESULTS" agent191-c2.log || echo "AGENT191_RESULTS not found (see log)"
+            grep -hE "^(ok|FAIL|--- (PASS|FAIL))" agent191-oauth2-sanity.log agent191-c2.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent191-olivetin-c2-log
+          path: |
+            agent191-oauth2-sanity.log
+            agent191-c2.log
+          if-no-files-found: ignore
