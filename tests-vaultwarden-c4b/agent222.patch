@@ -1,5 +1,5 @@
 diff --git a/src/api/core/organizations.rs b/src/api/core/organizations.rs
-index d545159..a455739 100644
+index d545159..b6e56ad 100644
 --- a/src/api/core/organizations.rs
 +++ b/src/api/core/organizations.rs
 @@ -4546,4 +4546,120 @@ mod tests {
@@ -110,7 +110,7 @@ index d545159..a455739 100644
 +            );
 +            println!("{line}");
 +            if let Ok(path) = std::env::var("AGENT222_RESULTS_FILE") {
-+                let _ = std::fs::write(&path, format!("{line}\n"));
++                drop(std::fs::write(&path, format!("{line}\n")));
 +            }
 +
 +            // Sanity invariants only; verdict is read from AGENT222_RESULTS booleans.
