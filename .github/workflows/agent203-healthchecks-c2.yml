@@ -1,0 +1,107 @@
+name: agent203-healthchecks-c2-verify
+
+# LOCAL OSS AUDIT verification only (agent203 HEALTHCHECKS-C2, from agent195):
+# hc/accounts/views.py:385-412 create_key/revoke_key gated only by rw
+# membership (REGULAR role=w passes), unlike manager-only invite/remove
+# (:413-456) on the same project settings view. A REGULAR member of the
+# owner's project mints a project API key (hcw_...) that authenticates
+# /api/v3/ list/pings even after downgrade to readonly / membership
+# removal, until the owner rotates/revokes it. Controls: readonly and
+# non-member create attempts denied; REGULAR self-revoke while rw works.
+# Upstream test setup (.github/workflows/tests.yml @ e668112d):
+# python matrix 3.12-3.15 (3.14 here, per upstream Dockerfile python:3.14.11),
+# pip install -r requirements.txt -r requirements-dev.txt,
+# SECRET_KEY=dummy-key python manage.py test (sqlite default DB).
+# No prod, no secrets. Key values never printed (booleans only).
+on:
+  workflow_dispatch:
+    inputs:
+      healthchecks_ref:
+        description: "healthchecks ref to check out"
+        required: true
+        default: "e668112d968ab10a3c53a79d5bf87fd1b9fe1c05"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent203-healthchecks-c2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout healthchecks @ ref (into healthchecks-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: healthchecks/healthchecks
+          ref: ${{ inputs.healthchecks_ref }}
+          path: healthchecks-src
+          persist-credentials: false
+
+      - name: Set up Python (per upstream tests.yml matrix / Dockerfile 3.14)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Show upstream ref + Python version
+        working-directory: healthchecks-src
+        run: |
+          git -C "$GITHUB_WORKSPACE/healthchecks-src" rev-parse HEAD
+          python --version
+          head -5 requirements.txt
+
+      - name: Install dependencies (per upstream tests.yml)
+        working-directory: healthchecks-src
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libcurl4-openssl-dev libpython3-dev libssl-dev
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run sanity upstream key/list/pings tests (sqlite test DB)
+        working-directory: healthchecks-src
+        env:
+          DB: sqlite
+          SECRET_KEY: dummy-key
+        run: |
+          set -o pipefail
+          python manage.py test hc.accounts.tests.test_project hc.api.tests.test_list_checks hc.api.tests.test_get_pings -v 2 2>&1 | tee "$GITHUB_WORKSPACE/agent203-sanity.log"
+
+      - name: Drop in agent203 C2 test (into healthchecks-src checkout only)
+        run: |
+          cp tests-healthchecks/test_keys_agent203.py \
+            healthchecks-src/hc/accounts/tests/test_keys_agent203.py
+          git -C healthchecks-src status --short | head -20
+
+      - name: Run agent203 C2 test
+        working-directory: healthchecks-src
+        env:
+          DB: sqlite
+          SECRET_KEY: dummy-key
+        run: |
+          set -o pipefail
+          python manage.py test hc.accounts.tests.test_keys_agent203 -v 2 2>&1 | tee "$GITHUB_WORKSPACE/agent203-c2.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent203 healthchecks C2"
+            grep -h "AGENT203_RESULTS" agent203-c2.log || echo "AGENT203_RESULTS not found (see log)"
+            grep -hE "^(OK|FAILED|Ran )" agent203-sanity.log agent203-c2.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent203-healthchecks-c2-log
+          path: |
+            agent203-sanity.log
+            agent203-c2.log
+          if-no-files-found: ignore
