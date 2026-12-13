@@ -493,12 +493,21 @@ def main():
     check("control_order_created", ctrl_id > 0, ctrl_id)
 
     a_opener, _ajar = make_opener()
-    fetch(a_opener, login_url, follow=0)
-    adata = urllib.parse.urlencode({
-        "log": "admin", "pwd": ADMIN_PASS, "wp-submit": "Log In",
-        "redirect_to": "/wp-admin/", "testcookie": "1",
-    }).encode()
-    st, hd, _b = fetch(a_opener, login_url, data=adata, follow=0)
+
+    def admin_login():
+        fetch(a_opener, login_url, follow=0)
+        adata = urllib.parse.urlencode({
+            "log": "admin", "pwd": ADMIN_PASS, "wp-submit": "Log In",
+            "redirect_to": "/wp-admin/", "testcookie": "1",
+        }).encode()
+        st, _hd, _b = fetch(a_opener, login_url, data=adata, follow=0)
+        # Warm the session: follow into /wp-admin/ so any admin-path auth
+        # cookies are established before the first order fetch (round2's
+        # first admin fetch landed on a login-like page; later ones worked).
+        fetch(a_opener, BASE + "/wp-admin/", follow=3)
+        return st
+
+    st = admin_login()
     R["steps"]["admin_login_status"] = st
     check("admin_login_redirect", st in (301, 302, 303), st)
 
@@ -509,9 +518,18 @@ def main():
             return None
         url = (f"{BASE}/wp-admin/admin.php?page=wc-orders&action=edit&id={oid}" if hpos_yes
                else f"{BASE}/wp-admin/post.php?post={oid}&action=edit")
-        st, hd, html = fetch(a_opener, url, follow=5)
+        c = None
+        for attempt in (1, 2):
+            st, hd, html = fetch(a_opener, url, follow=5)
+            R["steps"][f"admin_{label}_status_attempt{attempt}"] = st
+            R["steps"][f"admin_{label}_bytes_attempt{attempt}"] = len(html)
+            R["steps"][f"admin_{label}_login_form_attempt{attempt}"] = 'name="log"' in html
+            c = counts(html)
+            if c.get("n_zzil"):
+                break
+            if attempt == 1:
+                admin_login()  # re-establish session, then retry once
         R["steps"][f"admin_{label}_status"] = st
-        c = counts(html)
         R["admin_counts"][f"admin_{label}"] = c
         return c
 
