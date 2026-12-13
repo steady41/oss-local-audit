@@ -1,0 +1,27 @@
+#!/bin/sh
+# Minimal npm shim (used only when the system has no node/npm;
+# see README-REPRO.md). Turbo spawns "<npm> run <script>" for package.json
+# script tasks. This shim faithfully executes that one boundary: reads the
+# script from ./package.json and execs it via /bin/sh -c in the cwd turbo
+# chose. It runs only at task-spawn time, after all preflight/query Bearer
+# sends. Every invocation is appended to $NPM_SHIM_LOG (default ./npm-shim.log).
+LOG="${NPM_SHIM_LOG:-./npm-shim.log}"
+printf '%s npm-shim cwd=%s args: %s\n' "$(date +%s.%N)" "$PWD" "$*" >> "$LOG" 2>/dev/null || true
+case "$1" in
+  --version|-v|version)
+    echo "10.5.0"
+    exit 0
+    ;;
+  run)
+    shift
+    name="$1"; shift
+    [ "$1" = "--" ] && shift
+    script=$(python3 -c 'import json,sys; print(json.load(open("package.json"))["scripts"][sys.argv[1]])' "$name") || exit 1
+    printf '%s npm-shim executing script [%s]: %s\n' "$(date +%s.%N)" "$name" "$script" >> "$LOG" 2>/dev/null || true
+    exec /bin/sh -c "$script"
+    ;;
+  *)
+    echo "npm-shim: unsupported args: $*" >&2
+    exit 1
+    ;;
+esac

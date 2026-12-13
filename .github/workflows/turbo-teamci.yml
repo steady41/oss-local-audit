@@ -1,0 +1,101 @@
+name: turbo-teamci
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  turbo-teamci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TURBO_VERSION: "2.11.14"
+      TURBO_ASSET: "turbo-2.11.14-x86_64-unknown-linux-musl.tar.gz"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download turbo 2.11.14 linux from GitHub releases (verify + record sha256prefix)
+        run: |
+          set -euo pipefail
+          mkdir -p outputs-turbo-team "$RUNNER_TEMP/turbo-bin"
+          base="https://github.com/vercel/turborepo/releases/download/v${TURBO_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/$TURBO_ASSET" "$base/$TURBO_ASSET"
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep " $TURBO_ASSET\$" SHA256SUMS | sha256sum -c -)
+          tar_sha=$(sha256sum "$RUNNER_TEMP/$TURBO_ASSET" | cut -d' ' -f1)
+          echo "turbo tar.gz sha256_prefix=${tar_sha:0:12} full=${tar_sha}" | tee outputs-turbo-team/turbo-sha.txt
+          tar -xzf "$RUNNER_TEMP/$TURBO_ASSET" -C "$RUNNER_TEMP/turbo-bin"
+          BIN=$(find "$RUNNER_TEMP/turbo-bin" -type f -name turbo | head -n1)
+          test -n "$BIN" || { echo "turbo binary not found in tarball:"; find "$RUNNER_TEMP/turbo-bin" | head -50; exit 1; }
+          chmod +x "$BIN"
+          bin_sha=$(sha256sum "$BIN" | cut -d' ' -f1)
+          echo "turbo binary sha256_prefix=${bin_sha:0:12} version=$($BIN --version | head -1)" | tee -a outputs-turbo-team/turbo-sha.txt
+          echo "TURBO_BIN=$BIN" >> "$GITHUB_ENV"
+          {
+            echo "### turbo 2.11.14 (teamci)"
+            echo "- tar.gz sha256[:12]: \`${tar_sha:0:12}\`"
+            echo "- binary sha256[:12]: \`${bin_sha:0:12}\`"
+            echo "- version: \`$($BIN --version | head -1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Mock (inside probe_team.py, 127.0.0.1 only) records, per request, the
+      # Authorization header LENGTH (never the value) and the query params
+      # teamId/slug (dummy names team_OWN_TEAM_A / team_OWN_TEAM_B, safe to log).
+      # Scenarios: mismatched token_B + TURBO_TEAMID=team_OWN_TEAM_A (gate),
+      # matching-pair control (gate), VERCEL_ARTIFACTS_OWNER-only (reported).
+      # Repo fixture turbo.json carries remoteCache.signature=false.
+      - name: Run token/team composability probe (mock loopback server inside probe_team.py)
+        env:
+          TURBO_TEAMCI_WORK: ${{ runner.temp }}/turbo-teamci-work
+          TURBO_TEAMCI_OUT: ${{ github.workspace }}/outputs-turbo-team
+        run: |
+          mkdir -p outputs-turbo-team
+          python3 tests-turbo-team/probe_team.py 2>&1 | tee outputs-turbo-team/probe.log
+          rc=${PIPESTATUS[0]}
+          echo "probe_rc=$rc" | tee -a outputs-turbo-team/probe.log
+          exit "$rc"
+
+      - name: Step summary verdicts
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
+          import json, pathlib
+          p = pathlib.Path("outputs-turbo-team/run.json")
+          print("### turbo-teamci verdicts (CI) — client shape only, no server-enforcement claim")
+          if not p.exists():
+              print("- run.json missing (probe did not complete; see probe.log artifact)")
+          else:
+              d = json.load(open(p))
+              v = d.get("verdict", {})
+              print(f"- repo fixture remoteCache: `{d.get('repo_turbo_json_remoteCache')}` (signature:false expected)")
+              print(f"- mismatched (token_B + teamId=team_OWN_TEAM_A same-request auth_len34+teamId): **{v.get('mismatched_pass')}**")
+              print(f"- control matching pair (token_B + teamId=team_OWN_TEAM_B): **{v.get('control_pass')}**")
+              print(f"- VERCEL_ARTIFACTS_OWNER-only seen teamIds: `{v.get('vercel_owner_only_teamId_params')}` pass={v.get('vercel_owner_only_pass')}")
+              print(f"- composability_confirmed (mismatched AND control): **{v.get('composability_confirmed')}**")
+              print("")
+              print("| scenario | rc | requests | auth_len=34 | teamId seen | combined artifact reqs |")
+              print("|---|---|---|---|---|---|")
+              for name, ev in (d.get("scenarios") or {}).items():
+                  print(f"| {name} | {ev.get('rc')} | {ev.get('total_requests')} | {ev.get('with_auth_len34')} | {ev.get('seen_teamIds')} | {ev.get('combined_artifact')} |")
+              print("")
+              print("| scenario | method+path | teamId | slug | auth_len |")
+              print("|---|---|---|---|---|")
+              seen = set()
+              for name, ev in (d.get("scenarios") or {}).items():
+                  for q in ev.get("requests", []):
+                      key = (name, q.get("method"), q.get("path"), q.get("teamId"), q.get("slug"), q.get("auth_len"))
+                      if key in seen:
+                          continue
+                      seen.add(key)
+                      print(f"| {name} | {q.get('method')} {q.get('path')} | {q.get('teamId')} | {q.get('slug')} | {q.get('auth_len')} |")
+          PY
+
+      - name: Upload logs (masked; dummy tokens never logged, auth length only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turbo-teamci-logs
+          path: |
+            outputs-turbo-team/run.json
+            outputs-turbo-team/probe.log
+            outputs-turbo-team/turbo-sha.txt
+          if-no-files-found: warn
