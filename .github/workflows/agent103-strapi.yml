@@ -78,6 +78,17 @@ jobs:
           cat ../logs/versions.txt.tmp >> ../logs/versions.txt
           yarn install --immutable
 
+      # @strapi/utils resolves via package.json main -> ./dist/index.js,
+      # so unit tests need that one package built (run 49095784271:
+      # "Cannot find module '@strapi/utils'"). @strapi/types is type-only
+      # in these files and stripped by @swc/jest. Targeted nx build only.
+      - name: Build @strapi/utils dist (runtime dep of the unit tests)
+        working-directory: strapi-src
+        run: |
+          set -o pipefail
+          yarn exec nx run @strapi/utils:build:code 2>&1 | tee ../logs/build-utils.log
+          ls packages/core/utils/dist/index.js
+
       - name: Sanity - existing upstream history service tests
         working-directory: strapi-src
         run: |
