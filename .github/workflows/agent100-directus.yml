@@ -1,0 +1,116 @@
+name: agent100-directus-c1-verify
+
+# LOCAL OSS AUDIT runtime verification ONLY (agent100): Directus C1 revisions
+# snapshot leak (agent91). Runs official directus/directus:12.7.0 -- closest
+# STABLE tag to audited clone d104ddba (2026-12-11; v12.7.0 is 26 commits
+# behind, 0 ahead; items.ts/payload.ts unchanged in between, revisions.ts
+# diff is revert()-only). Ephemeral in-runner Postgres + throwaway admin/low
+# credentials generated per-run and masked; python harness prints only
+# status codes / booleans / counts. No prod contact, no submissions.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent100-directus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: directus100
+          POSTGRES_USER: directus100
+          POSTGRES_PASSWORD: agent100-ci-ephemeral-pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U directus100 -d directus100"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate ephemeral masked credentials
+        run: |
+          mask_env() { echo "::$1::$2" > /dev/null; echo "::add-mask::$2"; echo "$1=$2" >> "$GITHUB_ENV"; }
+          SECRET_V=$(openssl rand -hex 32)
+          ADMIN_PW=$(openssl rand -base64 24 | tr -d '\n')
+          LOW_PW=$(openssl rand -base64 24 | tr -d '\n')
+          mask_env AGENT100_SECRET "$SECRET_V"
+          mask_env AGENT100_ADMIN_PASSWORD "$ADMIN_PW"
+          mask_env AGENT100_LOW_PASSWORD "$LOW_PW"
+          echo "AGENT100_ADMIN_EMAIL=admin100@example.test" >> "$GITHUB_ENV"
+          echo "AGENT100_LOW_EMAIL=low100@example.test" >> "$GITHUB_ENV"
+          echo "::add-mask::agent100-ci-ephemeral-pw"
+          echo "creds generated (values masked)"
+
+      - name: Start Directus 12.7.0 (official image, postgres service)
+        run: |
+          set -eu
+          umask 077
+          {
+            echo "DB_CLIENT=pg"
+            echo "DB_HOST=127.0.0.1"
+            echo "DB_PORT=5432"
+            echo "DB_DATABASE=directus100"
+            echo "DB_USER=directus100"
+            echo "DB_PASSWORD=agent100-ci-ephemeral-pw"
+            echo "SECRET=$AGENT100_SECRET"
+            echo "ADMIN_EMAIL=$AGENT100_ADMIN_EMAIL"
+            echo "ADMIN_PASSWORD=$AGENT100_ADMIN_PASSWORD"
+            echo "PORT=8055"
+            echo "CACHE_ENABLED=false"
+          } > "$RUNNER_TEMP/directus.env"
+          docker run -d --name directus100 --network host \
+            --env-file "$RUNNER_TEMP/directus.env" \
+            directus/directus:12.7.0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8055/server/health > /dev/null 2>&1; then
+              echo "directus healthy after ${i} tries"
+              curl -fsS http://127.0.0.1:8055/server/health || true
+              echo
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "directus did not become healthy in 180s"
+          docker logs --tail 60 directus100 2>&1 | sed -E 's/(password|SECRET|secret)[^ ]*/\1=REDACTED/g' | tail -60 || true
+          exit 1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run agent100 C1 harness (booleans/status only)
+        env:
+          DIRECTUS_BASE: http://127.0.0.1:8055
+        run: |
+          set -o pipefail
+          python3 agent100-directus/test_c1.py 2>&1 | tee "$GITHUB_WORKSPACE/agent100-test.log"
+
+      - name: Cleanup Directus container
+        if: always()
+        run: docker rm -f directus100 > /dev/null 2>&1 || true
+
+      - name: Job summary (status codes / booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent100 directus C1 (image directus/directus:12.7.0)"
+            grep -h "AGENT100_RESULT" agent100-test.log || echo "AGENT100_RESULT not found (see log)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload harness log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent100-directus-log
+          path: agent100-test.log
+          if-no-files-found: ignore
