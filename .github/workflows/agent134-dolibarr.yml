@@ -1,0 +1,229 @@
+name: agent134-dolibarr-c1-verify
+
+# Agent134 DOLIBARR-C1-VERIFY: local OSS audit only, CI on this branch only.
+# Target Dolibarr/dolibarr@23ec08a (develop). No prod, no submissions.
+# Bootstrap follows upstream's pull_request variant (.travis.yml stage
+# "Test on pull_request", ported in .github/workflows/travis-emulated.yml):
+# PHP 8.5, DB=mysql (MariaDB 10.6 on jammy), composer 2.4.4 + phpunit ^9
+# (.travis.yml 8.x line), v24 demo dump, upgrade 24.0.0 -> 25.0.0 only,
+# enable modules via upgrade2.php, conf.php/install.forced.php, apache via
+# dev/build/travis-ci/apache.conf. Ephemeral in-runner DB creds are upstream
+# demo values; harness prints statuses/booleans only, never API keys.
+on:
+  workflow_dispatch:
+    inputs:
+      dolibarr_ref:
+        description: "Dolibarr ref to check out"
+        required: true
+        default: "23ec08aa433a785cffa37f958fe60632c089303c"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent134-dolibarr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env:
+      DB: mysql
+      TRAVIS_PHP_VERSION: "8.5"
+      PHP_APT_VERSION: "8.5"
+      TRAVIS_TYPE: pull_request
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Dolibarr @ ${{ inputs.dolibarr_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: Dolibarr/dolibarr
+          ref: ${{ inputs.dolibarr_ref }}
+          path: dolibarr
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Drop in agent134 test and show ref
+        run: |
+          cp tests-dolibarr-c1/RestAPIPaiementAccess134Test.php dolibarr/test/phpunit/
+          git -C dolibarr rev-parse HEAD
+
+      - name: Install repository and packages for PHP, Apache, MariaDB
+        run: |
+          set -o pipefail
+          sudo add-apt-repository -y ppa:ondrej/php
+          sudo apt-get update
+          sudo systemctl stop mysql || true
+          sudo rm -fr /var/lib/mysql
+          sudo apt-get install -y --no-install-recommends mariadb-server
+          sudo apt-get install -y --no-install-recommends memcached
+          sudo apt-get install -y --no-install-recommends unzip apache2 php8.5 php8.5-cli php8.5-curl php8.5-mysql php8.5-pgsql php8.5-gd php8.5-imap php8.5-intl php8.5-ldap php8.5-xml php8.5-mbstring php8.5-xml php8.5-zip php8.5-tidy libapache2-mod-php8.5
+          php8.5 -v | head -2 || true
+
+      - name: Select PHP and install phpunit (composer)
+        working-directory: dolibarr
+        run: |
+          set -o pipefail
+          sudo update-alternatives --set php /usr/bin/php8.5
+          php -v | head -2
+          composer -n config -g vendor-dir htdocs/includes
+          composer -n config -g audit.block-insecure false
+          sudo composer self-update 2.4.4 || true
+          composer -V | head -1
+          composer -n require --ignore-platform-reqs phpunit/phpunit:^9
+          rm -fr htdocs/includes/phpunit/php-code-coverage/src/Report/Html/Renderer/Template/js || true
+          echo "$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin" >> "$GITHUB_PATH"
+          ls htdocs/includes/bin
+
+      - name: Setting up database (v24 demo dump)
+        working-directory: dolibarr
+        run: |
+          set -o pipefail
+          export TRAVIS_BUILD_DIR="$GITHUB_WORKSPACE/dolibarr"
+          sudo systemctl stop mariadb.service || true
+          sudo mysqld_safe --skip-grant-tables --socket=/tmp/aaa &
+          for i in $(seq 1 30); do
+            sudo mysqladmin -h 127.0.0.1 ping >/dev/null 2>&1 && break
+            sleep 2
+          done
+          sudo mysql -u root -h 127.0.0.1 -e "FLUSH PRIVILEGES; CREATE DATABASE IF NOT EXISTS travis CHARACTER SET = 'utf8mb4'; ALTER USER 'root'@'localhost' IDENTIFIED BY 'password'; CREATE USER 'root'@'127.0.0.1' IDENTIFIED BY 'password'; CREATE USER 'travis'@'127.0.0.1' IDENTIFIED BY 'password'; GRANT ALL PRIVILEGES ON travis.* TO root@127.0.0.1; GRANT ALL PRIVILEGES ON travis.* TO travis@127.0.0.1; FLUSH PRIVILEGES;"
+          sudo mysql -u root -h 127.0.0.1 -ppassword -e 'FLUSH PRIVILEGES; GRANT ALL PRIVILEGES ON travis.* TO travis@127.0.0.1; FLUSH PRIVILEGES;'
+          sudo mysql -u root -h 127.0.0.1 -ppassword -D travis < dev/initdemo/mysqldump_dolibarr_24.0.0.sql
+          sudo mysql -u root -h 127.0.0.1 -ppassword -D travis -e 'SELECT rowid,login,admin FROM llx_user WHERE login IN (0x61646d696e) OR rowid=1;' | head -5
+
+      - name: Generate conf.php, documents dir, install.forced.php
+        working-directory: dolibarr
+        run: |
+          set -o pipefail
+          mkdir -p htdocs/conf documents/admin/temp
+          TRAVIS_BUILD_DIR="$GITHUB_WORKSPACE/dolibarr" python3 - <<'PYEOF'
+          import os
+          b = os.environ["TRAVIS_BUILD_DIR"]
+          conf = [
+              "<?php",
+              "error_reporting(E_ALL);",
+              "$dolibarr_main_url_root='http://127.0.0.1';",
+              f"$dolibarr_main_document_root='{b}/htdocs';",
+              f"$dolibarr_main_data_root='{b}/documents';",
+              "$dolibarr_main_db_host='127.0.0.1';",
+              "$dolibarr_main_db_name='travis';",
+              "$dolibarr_main_db_character='utf8mb4';",
+              "$dolibarr_main_instance_unique_id='travis1234567890';",
+              "$dolibarr_main_db_type='mysqli';",
+              "$dolibarr_main_db_port=3306;",
+              "$dolibarr_main_db_user='root';",
+              "$dolibarr_main_db_pass='password';",
+              "$dolibarr_main_authentication='dolibarr';",
+              "",
+          ]
+          open("htdocs/conf/conf.php", "w").write("\n".join(conf))
+          forced = [
+              "<?php ",
+              "error_reporting(E_ALL);",
+              "$force_install_noedit=2;",
+              "$force_install_type='mysqli';",
+              "$force_install_port=3306;",
+              "$force_install_dbserver='127.0.0.1';",
+              "$force_install_database='travis';",
+              "$force_install_databaselogin='travis';",
+              "$force_install_databasepass='';",
+              "$force_install_prefix='llx_';",
+              "$force_install_createdatabase=false;",
+              "$force_install_createuser=false;",
+              "$force_install_mainforcehttps=false;",
+              f"$force_install_main_data_root='{b}/htdocs';",
+              "",
+          ]
+          open("htdocs/install/install.forced.php", "w").write("\n".join(forced))
+          PYEOF
+          sudo chmod -R a+rwx documents htdocs/conf || true
+          echo "***** First line of dolibarr.log" > documents/dolibarr.log
+          cat htdocs/conf/conf.php
+          php -v | head -1
+
+      - name: Setting up Apache
+        working-directory: dolibarr
+        run: |
+          set -o pipefail
+          export TRAVIS_BUILD_DIR="$GITHUB_WORKSPACE/dolibarr"
+          sudo sed -i -e "s,www-data,runner,g" /etc/apache2/envvars
+          sudo cp -f dev/build/travis-ci/apache.conf /etc/apache2/sites-available/000-default.conf
+          sudo sed -e "s?%TRAVIS_BUILD_DIR%?$TRAVIS_BUILD_DIR?g" --in-place /etc/apache2/sites-available/000-default.conf
+          sudo service apache2 restart
+          sleep 2
+          wget -qO- http://127.0.0.1/ 2>&1 | head -c 500 || true
+          sudo tail -n 30 /var/log/apache2/travis_error_log || true
+
+      - name: Upgrading Dolibarr 24.0.0 -> 25.0.0 and enabling modules
+        working-directory: dolibarr
+        run: |
+          set +e
+          export TRAVIS_BUILD_DIR="$GITHUB_WORKSPACE/dolibarr"
+          cd htdocs/install
+          php upgrade.php 24.0.0 25.0.0 ignoredbversion > $TRAVIS_BUILD_DIR/upgrade24002500.log || cat $TRAVIS_BUILD_DIR/upgrade24002500.log
+          php upgrade2.php 24.0.0 25.0.0 > $TRAVIS_BUILD_DIR/upgrade24002500-2.log || cat $TRAVIS_BUILD_DIR/upgrade24002500-2.log
+          php step5.php 24.0.0 25.0.0 > $TRAVIS_BUILD_DIR/upgrade24002500-3.log || cat $TRAVIS_BUILD_DIR/upgrade24002500-3.log
+          tail -n 20 $TRAVIS_BUILD_DIR/upgrade24002500.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_API,MAIN_MODULE_ProductBatch,MAIN_MODULE_SupplierProposal,MAIN_MODULE_STRIPE,MAIN_MODULE_ExpenseReport > $TRAVIS_BUILD_DIR/enablemodule.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_WEBSITE,MAIN_MODULE_TICKET,MAIN_MODULE_ACCOUNTING,MAIN_MODULE_MRP >> $TRAVIS_BUILD_DIR/enablemodule.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_RECEPTION,MAIN_MODULE_RECRUITMENT >> $TRAVIS_BUILD_DIR/enablemodule.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_KnowledgeManagement,MAIN_MODULE_EventOrganization,MAIN_MODULE_PARTNERSHIP >> $TRAVIS_BUILD_DIR/enablemodule.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_EmailCollector >> $TRAVIS_BUILD_DIR/enablemodule.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_BlockedLog >> $TRAVIS_BUILD_DIR/enablemodule.log
+          php upgrade2.php 0.0.0 0.0.0 MAIN_MODULE_MARGIN >> $TRAVIS_BUILD_DIR/enablemodule.log
+          cat $TRAVIS_BUILD_DIR/enablemodule.log | tail -n 20
+          cd ../..
+          sudo mysql -u root -h 127.0.0.1 -ppassword -D travis -e "SELECT name FROM llx_const WHERE name IN ('MAIN_MODULE_API','MAIN_MODULE_FACTURE','MAIN_MODULE_SOCIETE','MAIN_MODULE_BANQUE') ORDER BY name;" || true
+
+      - name: Sanity (upstream RestAPIInvoicePaymentTest) then agent134 test
+        working-directory: dolibarr
+        env:
+          AGENT134_RESULTS: ${{ github.workspace }}/dolibarr/agent134-results.txt
+        run: |
+          set +e
+          export PATH="$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin:$PATH"
+          phpunit --version | head -2
+          PHPUNIT_DISABLE_SOURCE_SCAN=1 phpunit -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIInvoicePaymentTest.php > ../sanity134.log 2>&1
+          sanity_exit=$?
+          echo "SANITY_EXIT=$sanity_exit"
+          grep -aE "^(OK|FAILURES|ERRORS|Tests:)" ../sanity134.log | head -5
+          tail -n 30 ../sanity134.log
+          PHPUNIT_DISABLE_SOURCE_SCAN=1 phpunit -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIPaiementAccess134Test.php > ../agent134-test.log 2>&1
+          agent_exit=$?
+          echo "AGENT134_EXIT=$agent_exit"
+          grep -a "RESULTS134" ../agent134-test.log agent134-results.txt 2>/dev/null || true
+          grep -aE "^(OK|FAILURES|ERRORS|Tests:)" ../agent134-test.log | head -5
+          tail -n 40 ../agent134-test.log
+          sudo tail -n 50 /var/log/apache2/travis_error_log || true
+          test "$agent_exit" = "0" && test -s agent134-results.txt
+
+      - name: Show logs (always)
+        if: ${{ !cancelled() }}
+        working-directory: dolibarr
+        run: |
+          set +e
+          echo "--- RESULTS134 ---"
+          cat agent134-results.txt 2>/dev/null || echo "no results file"
+          echo "--- apache error tail ---"
+          sudo tail -n 60 /var/log/apache2/travis_error_log || true
+          echo "--- dolibarr.log tail ---"
+          tail -n 30 documents/dolibarr.log || true
+          echo "--- sanity tail ---"
+          tail -n 15 ../sanity134.log || true
+
+      - name: Upload logs + results + test
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent134-dolibarr-logs
+          path: |
+            sanity134.log
+            agent134-test.log
+            dolibarr/agent134-results.txt
+            dolibarr/upgrade24002500.log
+            dolibarr/upgrade24002500-2.log
+            dolibarr/enablemodule.log
+            dolibarr/documents/dolibarr.log
+            tests-dolibarr-c1/RestAPIPaiementAccess134Test.php
