@@ -10,15 +10,20 @@ R="${RESULTS_DIR:-results}"
 mkdir -p "$R"
 JAR="$R/cookies.txt"; rm -f "$JAR"
 
-curl -s -c "$JAR" -b "$JAR" --max-time 30 \
+# prime wordpress_test_cookie first (WP login refuses logins without it)
+curl -s -c "$JAR" -b "$JAR" --max-time 30 -o /dev/null "$WP_URL/wp-login.php"
+LOGIN_CODE=$(curl -s -c "$JAR" -b "$JAR" --max-time 30 -w '%{http_code}' \
   --data-urlencode "log=${WP_ADMIN_USER:-ga5admin}" \
   --data-urlencode "pwd=${WP_ADMIN_PW:-}" \
   --data-urlencode "wp-submit=Log In" \
+  --data-urlencode "testcookie=1" \
   --data-urlencode "redirect_to=${WP_URL}/wp-admin/admin.php?page=mailpoet-subscribers" \
-  -o /dev/null "$WP_URL/wp-login.php"
+  -o "$R/login-response.html" "$WP_URL/wp-login.php")
+echo "login_http=$LOGIN_CODE cookies=$(grep -c wordpress_logged_in "$JAR" || true) login_resp_bytes=$(wc -c < "$R/login-response.html")"
 
-curl -s -b "$JAR" --max-time 30 -o "$R/admin-page.html" \
-  "$WP_URL/wp-admin/admin.php?page=mailpoet-subscribers"
+PAGE_CODE=$(curl -s -b "$JAR" --max-time 30 -w '%{http_code}' -o "$R/admin-page.html" \
+  "$WP_URL/wp-admin/admin.php?page=mailpoet-subscribers")
+echo "admin_page_http=$PAGE_CODE"
 
 TOKEN=$(python3 -c "
 import re

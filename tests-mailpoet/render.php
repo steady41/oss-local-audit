@@ -40,6 +40,8 @@ $templates = [
   'title' => '<p title="GA5TITLE ' . $comment . '">x</p>',
   'href_embedded' => '<a href="https://example.com/?u=' . $comment . '">x</a>',
   'href_start'    => '<a href="' . $comment . '">x</a>',
+  'title_elem'    => "<title>GA5TITLE $comment</title>",
+  'heading'       => "<h1>GA5HEAD $comment</h1>",
 ];
 $subjectTemplate = "GA5SUBJ $comment";
 
