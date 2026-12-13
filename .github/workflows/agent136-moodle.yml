@@ -1,0 +1,95 @@
+name: agent136-moodle
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent136-moodle]
+permissions:
+  contents: read
+env:
+  dbtype: pgsql
+  AGENT136_OUT: ${{ github.workspace }}/agent136-booleans.txt
+jobs:
+  agent136-moodle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      exttests:
+        image: moodlehq/moodle-exttests
+        ports:
+          - 8080:80
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: test
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout moodle/moodle at f9d73c4 (full)
+        uses: actions/checkout@v4
+        with:
+          repository: moodle/moodle
+          ref: f9d73c4aefc3c3b0b47f422a9148673476a76976
+          path: moodle
+          fetch-depth: 1
+
+      - name: Setup PHP 8.4 (upstream phpunit.yml pgsql job)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pgsql, xml, soap, intl, zip, gd, curl, mbstring, tokenizer, ctype, fileinfo
+          ini-values: max_input_vars=5000
+          coverage: none
+
+      - name: Install moodle test file
+        run: |
+          cp agent136-moodle/agent136_verify_test.php moodle/public/mod/assign/tests/agent136_verify_test.php
+          ls -l moodle/public/mod/assign/tests/agent136_verify_test.php
+
+      - name: Composer install (moodle)
+        working-directory: moodle
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Setup PHPUnit (upstream phpunit.yml, config.php + init)
+        run: |
+          echo "pathtophp=$(which php)" >> "$GITHUB_ENV"
+          export pathtophp="$(which php)"
+          cp moodle/.github/workflows/config-template.php moodle/config.php
+          mkdir -p moodledata phpunitdata moodle/moodledata moodle/phpunitdata
+          sudo locale-gen en_AU.UTF-8 || true
+          php moodle/public/admin/tool/phpunit/cli/init.php --no-composer-self-update
+
+      - name: Sanity - ONE existing assign submission test
+        working-directory: moodle
+        run: |
+          set -o pipefail
+          vendor/bin/phpunit --filter 'test_save_submission$' public/mod/assign/tests/externallib_test.php 2>&1 | tail -n 40
+
+      - name: Agent136 hypothesis A test
+        working-directory: moodle
+        run: |
+          set -o pipefail
+          vendor/bin/phpunit --filter 'agent136_verify_test' public/mod/assign/tests/agent136_verify_test.php 2>&1 | tee "$GITHUB_WORKSPACE/agent136-phpunit.log" | tail -n 60
+
+      - name: Booleans (only)
+        if: always()
+        run: |
+          cat "$AGENT136_OUT" 2>/dev/null || echo "AGENT136 booleans file missing"
+
+      - name: Upload booleans + phpunit log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent136-moodle-output
+          path: |
+            agent136-booleans.txt
+            agent136-phpunit.log
+          if-no-files-found: ignore
+          retention-days: 7
