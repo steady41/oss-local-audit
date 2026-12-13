@@ -1,0 +1,77 @@
+name: agent194-calcom-c2-verify
+on:
+  push:
+    branches: [agent188-calcom]
+    paths: [".github/workflows/agent194-calcom.yml", "agent194-calcom/**"]
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout audit (test file)
+        uses: actions/checkout@v4
+        with: { path: audit }
+      - name: Checkout calcom/cal.com @ae027bb
+        uses: actions/checkout@v4
+        with:
+          repository: calcom/cal.com
+          ref: ae027bb70e694e2d2c44569f398d6cbcee0389b1
+          path: calcom-src
+          fetch-depth: 1
+      - name: Setup node 22
+        uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Static trace (C2 gate chain)
+        run: |
+          set -x
+          cd $GITHUB_WORKSPACE/calcom-src
+          git rev-parse HEAD
+          echo "=== BookingAccessService stub+Case3 ==="; sed -n '1,15p;56,105p' packages/features/bookings/services/BookingAccessService.ts
+          echo "=== confirm.handler gate ==="; grep -n "doesUserIdHaveAccessToBooking" -A10 -B2 packages/trpc/server/routers/viewer/bookings/confirm.handler.ts
+          echo "=== confirm decline update ==="; grep -n "prisma.booking.update" -A10 packages/trpc/server/routers/viewer/bookings/confirm.handler.ts
+          echo "=== bookings router authed ==="; grep -n "confirm:\|reportBooking:\|getBookingDetails:" -A3 packages/trpc/server/routers/viewer/bookings/_router.tsx
+          echo "=== v2 BookingPbacGuard ==="; sed -n '1,70p' apps/api/v2/src/platform/bookings/2024-08-13/guards/booking-pbac.guard.ts
+          echo "=== eventOwnerProcedure correct check (contrast) ==="; sed -n '24,95p' packages/trpc/server/routers/viewer/eventTypes/util.ts
+          echo "=== upstream test replaces stub (contrast) ==="; grep -n "permissionCheckService =" packages/features/bookings/services/BookingAccessService.test.ts || true
+          node --version
+          corepack enable && corepack prepare yarn@4.12.0 --activate && yarn --version
+      - name: Copy targeted test into calcom tree
+        run: |
+          set -x
+          cp $GITHUB_WORKSPACE/audit/agent194-calcom/agent194-calcom-c2.test.ts calcom-src/packages/trpc/server/routers/viewer/bookings/agent194-calcom-c2.test.ts
+          ls -l calcom-src/packages/trpc/server/routers/viewer/bookings/agent194-calcom-c2.test.ts
+      - name: Install (yarn 4, postinstall runs prisma generate)
+        working-directory: calcom-src
+        env:
+          HUSKY: "0"
+          DATABASE_URL: "postgresql://user:pass@localhost:5432/calcom"
+          CI: "true"
+        run: |
+          corepack enable && corepack prepare yarn@4.12.0 --activate
+          yarn --version; node --version
+          yarn install --immutable 2>&1 | tee /tmp/yarn-install.log; rc=${PIPESTATUS[0]}; echo "yarn_rc=$rc"; exit $rc
+      - name: Run ONE targeted vitest file
+        working-directory: calcom-src
+        env:
+          HUSKY: "0"
+          DATABASE_URL: "postgresql://user:pass@localhost:5432/calcom"
+          TZ: "UTC"
+        run: |
+          set -x
+          yarn vitest run packages/trpc/server/routers/viewer/bookings/agent194-calcom-c2.test.ts --reporter=verbose 2>&1 | tee /tmp/agent194-vitest.log; rc=${PIPESTATUS[0]}
+          echo "vitest_rc=$rc"
+          echo "=== booleans file ==="; cat agent194-booleans.json 2>/dev/null || echo "booleans_file=missing"
+          cp -f agent194-booleans.json /tmp/agent194-booleans.json 2>/dev/null || true
+          exit $rc
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent194-calcom-logs
+          path: |
+            /tmp/agent194-vitest.log
+            /tmp/yarn-install.log
+            /tmp/agent194-booleans.json
+          retention-days: 7
+          if-no-files-found: ignore
