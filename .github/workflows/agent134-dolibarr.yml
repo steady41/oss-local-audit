@@ -70,14 +70,15 @@ jobs:
           set -o pipefail
           sudo update-alternatives --set php /usr/bin/php8.5
           php -v | head -2
-          composer -n config -g vendor-dir htdocs/includes
+          composer -n config -g vendor-dir "$GITHUB_WORKSPACE/dolibarr/htdocs/includes"
           composer -n config -g audit.block-insecure false
           sudo composer self-update 2.4.4 || true
           composer -V | head -1
           composer -n require --ignore-platform-reqs phpunit/phpunit:^9
           rm -fr htdocs/includes/phpunit/php-code-coverage/src/Report/Html/Renderer/Template/js || true
           echo "$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin" >> "$GITHUB_PATH"
-          ls htdocs/includes/bin
+          ls htdocs/includes/bin || ls vendor/bin || find "$GITHUB_WORKSPACE/dolibarr/htdocs/includes" -maxdepth 2 -name phpunit -type f | head -3
+          htdocs/includes/bin/phpunit --version | head -1
 
       - name: Setting up database (v24 demo dump)
         working-directory: dolibarr
@@ -186,13 +187,15 @@ jobs:
         run: |
           set +e
           export PATH="$GITHUB_WORKSPACE/dolibarr/htdocs/includes/bin:$PATH"
-          phpunit --version | head -2
-          PHPUNIT_DISABLE_SOURCE_SCAN=1 phpunit -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIInvoicePaymentTest.php > ../sanity134.log 2>&1
+          PHPUNIT_BIN="$(command -v phpunit || echo htdocs/includes/bin/phpunit)"
+          echo "PHPUNIT_BIN=$PHPUNIT_BIN"
+          "$PHPUNIT_BIN" --version | head -2
+          PHPUNIT_DISABLE_SOURCE_SCAN=1 "$PHPUNIT_BIN" -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIInvoicePaymentTest.php > ../sanity134.log 2>&1
           sanity_exit=$?
           echo "SANITY_EXIT=$sanity_exit"
           grep -aE "^(OK|FAILURES|ERRORS|Tests:)" ../sanity134.log | head -5
           tail -n 30 ../sanity134.log
-          PHPUNIT_DISABLE_SOURCE_SCAN=1 phpunit -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIPaiementAccess134Test.php > ../agent134-test.log 2>&1
+          PHPUNIT_DISABLE_SOURCE_SCAN=1 "$PHPUNIT_BIN" -d memory_limit=-1 -c test/phpunit/phpunittest.xml test/phpunit/RestAPIPaiementAccess134Test.php > ../agent134-test.log 2>&1
           agent_exit=$?
           echo "AGENT134_EXIT=$agent_exit"
           grep -a "RESULTS134" ../agent134-test.log agent134-results.txt 2>/dev/null || true
