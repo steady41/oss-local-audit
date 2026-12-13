@@ -9,6 +9,15 @@ name: agent103-strapi-c1-verify
 # Spec asserts PRE-FIX behaviour: it goes green on the vulnerable code.
 
 on:
+  # Branch-scoped push trigger: GitHub only registers a workflow that
+  # lives solely on a non-default branch after it runs for a push/PR
+  # event on that branch (workflow_dispatch alone 404s until then,
+  # cf. agent101-outline). Scoped to this branch + these paths only.
+  push:
+    branches: [agent103-strapi]
+    paths:
+      - ".github/workflows/agent103-strapi.yml"
+      - "agent103-strapi/**"
   workflow_dispatch:
     inputs:
       strapi_ref:
