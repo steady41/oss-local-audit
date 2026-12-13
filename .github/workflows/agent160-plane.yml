@@ -1,0 +1,122 @@
+name: agent160-plane-top-verify
+
+# LOCAL OSS AUDIT verification only (agent154 §3 TOP): Plane project
+# advance-analytics chart fetches foreign cycle dates by workspace slug only.
+# Target makeplane/plane @ 9ce8ad23bab6f349b908e50f4334dbc6c87df9fd.
+# Upstream test setup: no pytest workflow upstream; docker-compose-test.yml uses
+# postgres:15.7-alpine + valkey + rabbitmq + minio, DJANGO_SETTINGS_MODULE=
+# plane.settings.test, uv (python 3.12.12, version from apps/api/pyproject.toml
+# required-version), pytest from apps/api (pytest.ini sets plane.settings.test).
+# This workflow mirrors that with postgres+redis services on the runner.
+# No prod instances, no real secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      plane_ref:
+        description: "makeplane/plane ref to check out"
+        required: true
+        default: "9ce8ad23bab6f349b908e50f4334dbc6c87df9fd"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent160-plane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:15.7-alpine
+        env:
+          POSTGRES_USER: plane
+          POSTGRES_PASSWORD: plane
+          POSTGRES_DB: plane
+        ports:
+          - 5432:5432
+        options: '--health-cmd "pg_isready -U plane -d plane" --health-interval 5s --health-timeout 5s --health-retries 8 --health-start-period 10s'
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: '--health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 8 --health-start-period 5s'
+    env:
+      DJANGO_SETTINGS_MODULE: plane.settings.test
+      SECRET_KEY: agent160-ci-only-not-a-real-secret-9f3a1c
+      DATABASE_URL: postgresql://plane:plane@127.0.0.1:5432/plane
+      POSTGRES_USER: plane
+      POSTGRES_PASSWORD: plane
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_DB: plane
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://127.0.0.1:6379/0
+      REDIS_HOST: 127.0.0.1
+      RABBITMQ_HOST: 127.0.0.1
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      RABBITMQ_VHOST: "/"
+      EMAIL_HOST: test-smtp.invalid
+      USE_MINIO: "0"
+      AWS_ACCESS_KEY_ID: agent160-ci
+      AWS_SECRET_ACCESS_KEY: agent160-ci-secret
+      AWS_S3_BUCKET_NAME: uploads
+      WEB_URL: http://127.0.0.1:8000
+      DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout makeplane/plane @ pinned ref
+        uses: actions/checkout@v4
+        with:
+          repository: makeplane/plane
+          ref: ${{ inputs.plane_ref }}
+          path: plane-src
+          persist-credentials: false
+
+      - name: Drop in agent160 test (into plane checkout only)
+        run: |
+          cp tests-agent160-plane/test_agent160_plane_top.py \
+            plane-src/apps/api/plane/tests/contract/app/test_agent160_plane_top.py
+          git -C plane-src rev-parse HEAD
+
+      - name: Set up uv + Python 3.12.12 (upstream)
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version-file: "plane-src/apps/api/pyproject.toml"
+          python-version: "3.12.12"
+          enable-cache: true
+          cache-dependency-glob: "plane-src/apps/api/uv.lock"
+
+      - name: Install API dependencies (uv, default dev+test groups)
+        working-directory: plane-src/apps/api
+        run: uv sync --locked
+
+      - name: Run sanity existing analytics test + agent160 test
+        working-directory: plane-src/apps/api
+        run: |
+          set -o pipefail
+          mkdir -p plane/static-assets/collected-static
+          uv run --no-sync pytest -v -s --tb=short -p no:cacheprovider \
+            plane/tests/contract/app/test_workspace_analytics_project_scope_app.py \
+            plane/tests/contract/app/test_agent160_plane_top.py \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent160-pytest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent160 plane TOP"
+            grep -h "AGENT160_RESULTS" agent160-pytest.log || echo "AGENT160_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent160-pytest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent160-plane-log
+          path: agent160-pytest.log
+          if-no-files-found: ignore
