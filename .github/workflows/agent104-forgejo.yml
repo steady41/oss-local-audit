@@ -7,6 +7,11 @@ name: agent104-forgejo-signer
 # commit. This is the allowlist deviation for target source only.
 on:
   workflow_dispatch:
+  push:
+    branches: [agent104-forgejo]
+    paths:
+      - ".github/workflows/agent104-forgejo.yml"
+      - "agent104/**"
 
 permissions:
   contents: read
