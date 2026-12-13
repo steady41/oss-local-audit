@@ -10,6 +10,8 @@ name: agent134-dolibarr-c1-verify
 # dev/build/travis-ci/apache.conf. Ephemeral in-runner DB creds are upstream
 # demo values; harness prints statuses/booleans only, never API keys.
 on:
+  push:
+    branches: [agent134-dolibarr]
   workflow_dispatch:
     inputs:
       dolibarr_ref:
