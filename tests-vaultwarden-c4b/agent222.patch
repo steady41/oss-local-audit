@@ -1,0 +1,125 @@
+diff --git a/src/api/core/organizations.rs b/src/api/core/organizations.rs
+index d545159..a455739 100644
+--- a/src/api/core/organizations.rs
++++ b/src/api/core/organizations.rs
+@@ -4546,4 +4546,120 @@ mod tests {
+             assert!(get_groups(org.uuid.clone(), directory_headers(&members[4], &conn).await, db.conn()).await.is_ok());
+         });
+     }
++
++    #[cfg(sqlite)]
++    #[test]
++    fn agent222_c4b_self_grant_via_edit_member() {
++        test_db::run(async |db| {
++            let conn = db.conn();
++            // Actor: Custom + ManageUsers only (custom roles on via test_db::run flag).
++            let (org, actor_user, actor_member) = test_db::custom_member(&conn, CustomPermission::ManageUsers).await;
++            let restricted = test_db::collection(&conn, &org.uuid).await;
++            let mut group = Group::new(org.uuid.clone(), "AllAccess".into(), true, None);
++            group.save(&conn).await.unwrap();
++
++            let actor_before = Membership::find_by_uuid(&actor_member.uuid, &conn).await.unwrap();
++            let before_access = Collection::can_access_collection(&actor_before, &restricted.uuid, &conn).await;
++            let before_cu = CollectionUser::find_by_user(&actor_user.uuid, &conn)
++                .await
++                .iter()
++                .any(|cu| cu.collection_uuid == restricted.uuid);
++            let before_group =
++                GroupUser::find_by_member(&actor_member.uuid, &conn).await.iter().any(|gu| gu.groups_uuid == group.uuid);
++
++            let payload = |collections: Vec<CollectionData>, groups: Vec<GroupId>| EditUserData {
++                r#type: NumberOrString::Number(MembershipType::Custom as i64),
++                collections,
++                groups,
++                permissions: HashMap::from([(CustomPermission::ManageUsers.json_key().to_owned(), Value::Bool(true))]),
++                default_user_collection_name: None,
++            };
++            let col_data = || CollectionData {
++                id: restricted.uuid.clone(),
++                read_only: false,
++                hide_passwords: false,
++                manage: true,
++            };
++
++            // SELF edit via the real handler (ManageUsersHeaders built as users_headers does).
++            let headers = users_headers(&actor_member, &conn).await;
++            let self_result = edit_member(
++                org.uuid.clone(),
++                actor_member.uuid.clone(),
++                Json(payload(vec![col_data()], vec![group.uuid.clone()])),
++                headers,
++                db.conn(),
++            )
++            .await;
++            let self_accepted = self_result.is_ok();
++
++            let actor_after = Membership::find_by_uuid(&actor_member.uuid, &conn).await.unwrap();
++            let self_cu_manage = CollectionUser::find_by_user(&actor_user.uuid, &conn)
++                .await
++                .iter()
++                .any(|cu| cu.collection_uuid == restricted.uuid && cu.manage);
++            let self_group_join = GroupUser::find_by_member(&actor_member.uuid, &conn)
++                .await
++                .iter()
++                .any(|gu| gu.groups_uuid == group.uuid);
++            let can_access_after = Collection::can_access_collection(&actor_after, &restricted.uuid, &conn).await;
++            let manageable_after = Collection::is_coll_manageable_by_user(&restricted.uuid, &actor_user.uuid, &conn).await;
++
++            // CONTROL: same actor edits OTHER plain member with same payload shape.
++            let (other_user, other_member) = test_db::member(&conn, &org.uuid, MembershipType::User, &[]).await;
++            let headers2 = users_headers(&actor_member, &conn).await;
++            let other_result = edit_member(
++                org.uuid.clone(),
++                other_member.uuid.clone(),
++                Json(payload(vec![col_data()], vec![group.uuid.clone()])),
++                headers2,
++                db.conn(),
++            )
++            .await;
++            let other_accepted = other_result.is_ok();
++            let other_cu_manage = CollectionUser::find_by_user(&other_user.uuid, &conn)
++                .await
++                .iter()
++                .any(|cu| cu.collection_uuid == restricted.uuid && cu.manage);
++
++            // CONTROL: plain User cannot pass ManageUsersHeaders guard (auth.rs permission_headers!):
++            // guard allows confirmed Admin/Owner or has_custom_permission(ManageUsers). Plain User has neither.
++            let (_plain_user, plain_member) = test_db::member(&conn, &org.uuid, MembershipType::User, &[]).await;
++            let plain_guard_allowed = plain_member.has_custom_permission(CustomPermission::ManageUsers)
++                || (plain_member.has_status(MembershipStatus::Confirmed)
++                    && (plain_member.has_type(MembershipType::Admin) || plain_member.has_type(MembershipType::Owner)));
++            let plain_guard_denied = !plain_guard_allowed;
++
++            let line = format!(
++                "AGENT222_RESULTS before_access={} before_cu={} before_group={} self_accepted={} self_cu_manage={} self_group_join={} can_access_after={} manageable_after={} actor_still_manageusers={} actor_access_all={} other_accepted={} other_cu_manage={} plain_guard_denied={} actor_has_managegroups={} actor_editany={}",
++                before_access,
++                before_cu,
++                before_group,
++                self_accepted,
++                self_cu_manage,
++                self_group_join,
++                can_access_after,
++                manageable_after,
++                actor_after.has_custom_permission(CustomPermission::ManageUsers),
++                actor_after.access_all,
++                other_accepted,
++                other_cu_manage,
++                plain_guard_denied,
++                actor_before.has_custom_permission(CustomPermission::ManageGroups),
++                actor_before.has_custom_permission(CustomPermission::EditAnyCollection),
++            );
++            println!("{line}");
++            if let Ok(path) = std::env::var("AGENT222_RESULTS_FILE") {
++                let _ = std::fs::write(&path, format!("{line}\n"));
++            }
++
++            // Sanity invariants only; verdict is read from AGENT222_RESULTS booleans.
++            assert!(!before_access && !before_cu && !before_group);
++            assert!(actor_before.has_custom_permission(CustomPermission::ManageUsers));
++            assert!(!actor_before.has_custom_permission(CustomPermission::ManageGroups));
++            assert!(!actor_before.has_custom_permission(CustomPermission::EditAnyCollection));
++            assert!(other_accepted, "harness sanity: ManageUsers editing a plain User other member must work");
++            assert!(plain_guard_denied);
++        });
++    }
+ }

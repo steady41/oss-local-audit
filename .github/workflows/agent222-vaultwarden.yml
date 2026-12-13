@@ -1,0 +1,114 @@
+name: agent222-vaultwarden-c4b-verify
+
+# LOCAL OSS AUDIT verification only (agent222 VAULTWARDEN-C4B, from agent212 §C4b):
+# Custom member with only ManageUsers (custom roles on, Org A, no collection
+# access) PUT /organizations/<A>/users/<self> (edit_member organizations.rs:1822,
+# check_member_grants :1210-1298) self-grants restricted collection manage:true
+# and/or joins an access_all group. Collections/groups are only validated to
+# belong to the org; no caller-access or self-edit check. Upstream test :4253
+# (check_member_grants_tests) pins check_member_grants passing for exactly
+# actor=self, so this may be upstream by-design -- verdict must say so.
+# Added unit test calls the real edit_member handler (not just
+# check_member_grants) and records DB rows after. Controls: same actor editing
+# OTHER plain member (code predicts ACCEPTED -- that is ManageUsers' purpose;
+# recorded as boolean, asserted only as harness sanity), plain User role
+# failing the ManageUsersHeaders guard. No prod, no secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      vaultwarden_ref:
+        description: "Vaultwarden ref to check out"
+        required: true
+        default: "37b3da1b2c76fc2ff3dbe6b56cc776b51e408f77"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent222-vaultwarden-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c4b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Vaultwarden @ ref (into vaultwarden-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: dani-garcia/vaultwarden
+          ref: ${{ inputs.vaultwarden_ref }}
+          path: vaultwarden-src
+          persist-credentials: false
+
+      - name: Verify upstream ref + apply agent222 patch
+        run: |
+          set -e
+          head=$(git -C vaultwarden-src rev-parse HEAD)
+          echo "vaultwarden HEAD=$head expected=${{ inputs.vaultwarden_ref }}"
+          test "$head" = "${{ inputs.vaultwarden_ref }}"
+          git -C vaultwarden-src apply "$GITHUB_WORKSPACE/tests-vaultwarden-c4b/agent222.patch"
+          git -C vaultwarden-src diff --stat | tee agent222-patch.log
+          grep -n "agent222_c4b_self_grant_via_edit_member" vaultwarden-src/src/api/core/organizations.rs
+
+      - name: Setup Rust per upstream rust-toolchain.toml
+        run: |
+          set -e
+          channel=$(sed -n 's/.*channel *= *"\([^"]*\)".*/\1/p' vaultwarden-src/rust-toolchain.toml | head -1)
+          echo "rust toolchain channel=$channel"
+          test -n "$channel"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$channel"
+          else
+            rustup toolchain install "$channel" --profile minimal
+            rustup default "$channel"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version; cargo --version
+
+      - name: Sanity - existing organizations tests (:4253 etc)
+        working-directory: vaultwarden-src
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          for t in check_member_grants_tests custom_members_manage_users_and_custom_members_only manage_users_can_reinvite_and_confirm_higher_role_members; do
+            echo "== sanity $t =="
+            cargo test --features sqlite "$t" -- --nocapture 2>&1 | tee "$GITHUB_WORKSPACE/agent222-sanity-$t.log"
+          done
+
+      - name: Run agent222 C4b test (edit_member self-grant + controls)
+        working-directory: vaultwarden-src
+        env:
+          AGENT222_RESULTS_FILE: ${{ github.workspace }}/agent222-booleans.txt
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --features sqlite agent222_c4b_self_grant_via_edit_member -- --nocapture 2>&1 | tee "$GITHUB_WORKSPACE/agent222-c4b.log"
+          echo "--- booleans file ---"
+          cat "$AGENT222_RESULTS_FILE" | tee "$GITHUB_WORKSPACE/agent222-booleans-show.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent222 vaultwarden C4b"
+            cat agent222-booleans.txt 2>/dev/null || echo "AGENT222_RESULTS not found (see log)"
+            grep -h "AGENT222_RESULTS" agent222-c4b.log 2>/dev/null || true
+            grep -hE "test result:" agent222-sanity-*.log agent222-c4b.log 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs + booleans
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent222-vaultwarden-log
+          path: |
+            agent222-patch.log
+            agent222-booleans.txt
+            agent222-booleans-show.log
+            agent222-sanity-*.log
+            agent222-c4b.log
+          if-no-files-found: ignore
