@@ -1,0 +1,120 @@
+name: wp-rest
+"on":
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.0
+        # Ephemeral, runner-local MySQL service only (no persistence, not a
+        # real credential). WP application users get CI-generated passwords.
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-throwaway-runner-only
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mbstring, xml, curl, zip, gd, intl, mysqli, pdo_mysql, exif
+          coverage: none
+      - name: Generate CI passwords (masked, env-only)
+        run: |
+          gen() { openssl rand -base64 24 | tr -d '\n' | tr '+/' 'Aa'; }
+          WP_ADMIN_PASS=$(gen); WP_EDITOR_PASS=$(gen); WP_SUBSCRIBER_PASS=$(gen); WP_POST_PASS=$(gen); WP_DB_PASS=$(gen)
+          for v in WP_ADMIN_PASS WP_EDITOR_PASS WP_SUBSCRIBER_PASS WP_POST_PASS WP_DB_PASS; do
+            eval "val=\$$v"
+            echo "::add-mask::$val"
+            echo "$v=$val" >> "$GITHUB_ENV"
+          done
+          echo "CI passwords generated and masked"
+      - name: Download WordPress core + wp-cli (wordpress.org / GitHub)
+        run: |
+          curl -fsSL -o wp-cli.phar https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+          php wp-cli.phar core download --path=wp-site --version=latest
+          php wp-cli.phar --path=wp-site core version
+      - name: Create WP database/user (generated password)
+        run: |
+          for i in $(seq 1 30); do mysqladmin -h127.0.0.1 -P3306 -uroot -pci-root-throwaway-runner-only ping >/dev/null 2>&1 && break; sleep 2; done
+          mysql -h127.0.0.1 -P3306 -uroot -pci-root-throwaway-runner-only -e "CREATE DATABASE IF NOT EXISTS wp; CREATE USER IF NOT EXISTS 'wp'@'%' IDENTIFIED BY '${WP_DB_PASS}'; ALTER USER 'wp'@'%' IDENTIFIED BY '${WP_DB_PASS}'; GRANT ALL PRIVILEGES ON wp.* TO 'wp'@'%'; FLUSH PRIVILEGES;"
+      - name: Install WordPress (loopback URL)
+        run: |
+          php wp-cli.phar --path=wp-site core config --dbname=wp --dbuser=wp --dbpass="${WP_DB_PASS}" --dbhost=127.0.0.1:3306 --skip-check
+          php wp-cli.phar --path=wp-site config set WP_ENVIRONMENT_TYPE local
+          mkdir -p wp-site/wp-content/mu-plugins
+          printf "%s\n" "<?php" "add_filter('wp_is_application_passwords_available', '__return_true');" > wp-site/wp-content/mu-plugins/ga2-ci.php
+          php wp-cli.phar --path=wp-site core install --url=http://127.0.0.1:8080 --title=GA2-CI --admin_user=admin --admin_password="${WP_ADMIN_PASS}" --admin_email=admin@example.invalid
+      - name: Create editor/subscriber users
+        run: |
+          php wp-cli.phar --path=wp-site user create editor editor@example.invalid --role=editor --user_pass="${WP_EDITOR_PASS}"
+          php wp-cli.phar --path=wp-site user create subscriber subscriber@example.invalid --role=subscriber --user_pass="${WP_SUBSCRIBER_PASS}"
+          echo "WP_ADMIN_ID=$(php wp-cli.phar --path=wp-site user get admin --field=ID)" >> "$GITHUB_ENV"
+          echo "WP_EDITOR_ID=$(php wp-cli.phar --path=wp-site user get editor --field=ID)" >> "$GITHUB_ENV"
+          echo "WP_SUBSCRIBER_ID=$(php wp-cli.phar --path=wp-site user get subscriber --field=ID)" >> "$GITHUB_ENV"
+      - name: Generate application passwords for REST Basic auth (masked, env-only)
+        run: |
+          gen_app() {
+            envname="$1"; uid="$2"
+            app=$(GA2_UID="$uid" php wp-cli.phar --path=wp-site eval 'require_once ABSPATH."wp-admin/includes/application-passwords.php"; $r=WP_Application_Passwords::create_application_password((int)getenv("GA2_UID"), "ga2-ci"); if (is_wp_error($r)) { fwrite(STDERR, "APPGEN_FAIL\n"); exit(1); } echo preg_replace("/\s+/", "", $r[0]);')
+            if [ -z "$app" ]; then echo "app password generation failed for $envname"; exit 1; fi
+            echo "::add-mask::$app"
+            echo "$envname=$app" >> "$GITHUB_ENV"
+          }
+          gen_app WP_ADMIN_APP_PASS "$WP_ADMIN_ID"
+          gen_app WP_EDITOR_APP_PASS "$WP_EDITOR_ID"
+          gen_app WP_SUBSCRIBER_APP_PASS "$WP_SUBSCRIBER_ID"
+          echo "application passwords generated and masked"
+      - name: Seed posts + media (markers are non-secret fixture tokens)
+        run: |
+          PUB=$(php wp-cli.phar --path=wp-site post create --post_title="GA2 published fixture" --post_content="ZZMARKER-GA2-PUB body" --post_status=publish --post_author="$WP_ADMIN_ID" --porcelain)
+          DRAFT=$(php wp-cli.phar --path=wp-site post create --post_title="GA2 draft fixture" --post_content="ZZMARKER-GA2-DRAFT body" --post_status=draft --post_author="$WP_ADMIN_ID" --porcelain)
+          PRIV=$(php wp-cli.phar --path=wp-site post create --post_title="GA2 private fixture" --post_content="ZZMARKER-GA2-PRIV body" --post_status=private --post_author="$WP_ADMIN_ID" --porcelain)
+          PWID=$(php wp-cli.phar --path=wp-site post create --post_title="GA2 password fixture" --post_content="ZZMARKER-GA2-PW body" --post_status=publish --post_password="${WP_POST_PASS}" --post_author="$WP_ADMIN_ID" --porcelain)
+          python3 -c "import base64; open('/tmp/ga2.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII='))"
+          MEDDRAFT=$(php wp-cli.phar --path=wp-site media import /tmp/ga2.png --post_id="$DRAFT" --title="GA2 draft-parent media" --porcelain)
+          MEDPUB=$(php wp-cli.phar --path=wp-site media import /tmp/ga2.png --post_id="$PUB" --title="GA2 published media" --porcelain)
+          echo "WP_PUBLISHED_ID=$PUB" >> "$GITHUB_ENV"
+          echo "WP_DRAFT_ID=$DRAFT" >> "$GITHUB_ENV"
+          echo "WP_PRIVATE_ID=$PRIV" >> "$GITHUB_ENV"
+          echo "WP_PASSWORD_ID=$PWID" >> "$GITHUB_ENV"
+          echo "WP_MEDIA_DRAFT_ID=$MEDDRAFT" >> "$GITHUB_ENV"
+          echo "WP_MEDIA_PUBLISHED_ID=$MEDPUB" >> "$GITHUB_ENV"
+          echo "seeded published=$PUB draft=$DRAFT private=$PRIV password=$PWID media_draft=$MEDDRAFT media_published=$MEDPUB"
+      - name: Start WP on loopback only
+        run: |
+          nohup php -S 127.0.0.1:8080 -t wp-site > php-server.log 2>&1 &
+          echo $! > php-server.pid
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:8080/?rest_route=/wp/v2/posts" >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          if [ -z "$ok" ]; then echo "server did not come up"; tail -n 80 php-server.log; exit 1; fi
+          echo "loopback server up"
+      - name: Run REST authz matrix
+        env:
+          BASE_URL: http://127.0.0.1:8080
+          OUT_JSON: ${{ github.workspace }}/rest-matrix.json
+        run: python3 tests-wpcore/rest_matrix.py
+      - name: Upload result JSON artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp-rest-matrix
+          path: rest-matrix.json
+          if-no-files-found: warn
+      - name: Stop loopback server
+        if: always()
+        run: |
+          if [ -f php-server.pid ]; then kill "$(cat php-server.pid)" >/dev/null 2>&1 || true; fi
+          sleep 1
+          echo "server stopped"
+      - name: Show server log tail on failure
+        if: failure()
+        run: tail -n 80 php-server.log || true
