@@ -1,0 +1,83 @@
+name: agent121-zitadel-c1-verify
+
+# Local OSS audit only (agent109 C1 / agent121 verify): zitadel/zitadel
+# @ 04f8441. Unit-level AddUserGrant command test: foreign-org target user
+# (orgC) vs grant org (orgA, granted project), same-org control, nonexistent.
+# No prod, no submissions, no secrets in repo/logs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      zitadel_ref:
+        description: "zitadel ref to check out"
+        required: true
+        default: "04f8441ea77566435d8ed616a797a8d8655b5127"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent121-zitadel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout zitadel/zitadel (full clone)
+        uses: actions/checkout@v4
+        with:
+          repository: zitadel/zitadel
+          ref: ${{ inputs.zitadel_ref }}
+          path: zitadel-src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go (per zitadel go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: zitadel-src/go.mod
+
+      - name: Drop in agent121 C1 test and show versions
+        run: |
+          cp tests-agent121-zitadel/user_grant_c1_agent121_test.go \
+            zitadel-src/internal/command/user_grant_c1_agent121_test.go
+          git -C zitadel-src rev-parse HEAD
+          go version
+          head -5 zitadel-src/go.mod
+
+      - name: Sanity - existing AddUserGrant command tests
+        working-directory: zitadel-src
+        run: |
+          set -o pipefail
+          go test ./internal/command/ -run 'TestCommandSide_AddUserGrant$|TestCommandSide_AddUserGrant_permission_failed' -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent121-sanity.log"
+
+      - name: Agent121 C1 matrix (improved + old paths)
+        working-directory: zitadel-src
+        run: |
+          set -o pipefail
+          go test ./internal/command/ -run 'TestAgent121ZitadelC1' -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent121-c1.log"
+
+      - name: Job summary (compact outcomes only)
+        if: always()
+        run: |
+          {
+            echo "## agent121 zitadel C1"
+            grep -h "AGENT121_CASE" agent121-c1.log || echo "AGENT121_CASE not found (see log)"
+            grep -hE "^(--- )?(PASS|FAIL|ok)" agent121-sanity.log agent121-c1.log 2>/dev/null | tail -20 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent121-zitadel-c1-logs
+          path: |
+            agent121-sanity.log
+            agent121-c1.log
+          if-no-files-found: ignore
