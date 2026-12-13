@@ -1,0 +1,87 @@
+name: agent223-pocketbase (agent223 C1 verify)
+
+# LOCAL OSS AUDIT verification only (agent218 C1): PocketBase @ 7f2773e.
+# UpdateRule is checked only on the pre-update record and the PATCH
+# response returns the full record with no ViewRule re-check. This
+# workflow runs the existing record_crud view/update sanity tests plus
+# the Agent223 ApiScenario test dropped into the pocketbase checkout.
+# No prod instances, no submissions, no secrets; fixture tokens are the
+# public tokens already in upstream record_crud_test.go. Harness prints
+# statuses/booleans only (marker value stays in the test fixture).
+on:
+  workflow_dispatch:
+    inputs:
+      pocketbase_ref:
+        description: "pocketbase ref to check out"
+        required: true
+        default: "7f2773ec234b62d0b80ca47c508397cb3d0da3ea"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent223-pocketbase-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout pocketbase/pocketbase @ ${{ inputs.pocketbase_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: pocketbase/pocketbase
+          ref: ${{ inputs.pocketbase_ref }}
+          path: pocketbase-src
+          persist-credentials: false
+
+      - name: Drop in agent223 C1 test (into pocketbase checkout only)
+        run: |
+          cp tests-pocketbase/agent223_pocketbase_test.go \
+            pocketbase-src/apis/agent223_pocketbase_test.go
+          git -C pocketbase-src rev-parse HEAD
+          git -C pocketbase-src status --short
+
+      - name: Set up Go per pocketbase go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pocketbase-src/go.mod
+          cache: true
+          cache-dependency-path: pocketbase-src/go.sum
+
+      - name: Sanity - existing record_crud update/view tests
+        working-directory: pocketbase-src
+        run: |
+          set -o pipefail
+          go test ./apis -run 'TestRecordCrudUpdate|TestRecordCrudView' -count=1 -v 2>&1 \
+            | tee "$GITHUB_WORKSPACE/agent223-sanity.log"
+
+      - name: Run agent223 C1 test
+        working-directory: pocketbase-src
+        run: |
+          set -o pipefail
+          go test ./apis -run TestAgent223PocketBaseC1 -count=1 -v 2>&1 \
+            | tee "$GITHUB_WORKSPACE/agent223-c1.log"
+
+      - name: Job summary (booleans/statuses only)
+        if: always()
+        run: |
+          {
+            echo "## agent223 pocketbase C1"
+            grep -h "AGENT223_RESULTS" agent223-c1.log || echo "AGENT223_RESULTS not found (see log)"
+            grep -hE "^--- (PASS|FAIL): TestRecordCrud(Update|View) " agent223-sanity.log || echo "sanity result lines not found (see log)"
+            grep -hE "^--- (PASS|FAIL): TestAgent223PocketBaseC1 " agent223-c1.log || echo "agent223 result line not found (see log)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent223-pocketbase-logs
+          path: |
+            agent223-sanity.log
+            agent223-c1.log
+          if-no-files-found: ignore
