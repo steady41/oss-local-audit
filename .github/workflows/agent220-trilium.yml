@@ -1,0 +1,79 @@
+name: agent220-trilium-verify
+# Local OSS audit CI only (agent220, from agent215 C1/C6): protected-session
+# data key is a module global (protected_session.ts:5), set by the real
+# POST /api/login/protected with no session binding. Proof spec drives the
+# real core routes via CoreApiTester (upstream login.spec/notes.spec harness):
+# A enters protected session + protects a ZZMARKER220 note, A logs out
+# (locked control: B denied), A re-enters, B (never entered) reads
+# GET /api/notes/:id and /blob. ETAPI title boolean = getTitleOrProtected(),
+# the exact field etapi/mappers.ts mapNoteToPojo emits.
+# TriliumNext/Trilium @ bef6e2437aa28817b68b6ee85b9c257539a1fb0a. No prod/secrets;
+# fixture password demo1234 is upstream's public test-fixture password.
+on:
+  workflow_dispatch:
+    inputs:
+      trilium_ref:
+        description: "trilium ref"
+        required: true
+        default: "bef6e2437aa28817b68b6ee85b9c257539a1fb0a"
+permissions:
+  contents: read
+concurrency:
+  group: agent220-trilium-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout trilium
+        uses: actions/checkout@v4
+        with:
+          repository: TriliumNext/Trilium
+          ref: ${{ inputs.trilium_ref }}
+          path: trilium-src
+          persist-credentials: false
+      - name: Drop in agent220 spec (into trilium checkout only)
+        run: |
+          cp tests-agent220-trilium/agent220_protected_isolation.spec.ts trilium-src/packages/trilium-core/src/routes/api/agent220_protected_isolation.spec.ts
+          git -C trilium-src rev-parse HEAD
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1, as upstream dev.yml
+      - name: Set up node & dependencies
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: "pnpm"
+          cache-dependency-path: trilium-src/pnpm-lock.yaml
+      - name: Install deps (frozen, as upstream)
+        working-directory: trilium-src
+        run: |
+          pnpm --version; node --version
+          pnpm install --frozen-lockfile
+      - name: Run agent220 proof spec
+        working-directory: trilium-src
+        run: |
+          set -o pipefail
+          pnpm --filter=server test agent220_protected_isolation 2>&1 | tee "$GITHUB_WORKSPACE/agent220-vitest.log"
+      - name: Run upstream sanity spec (protected-session login)
+        working-directory: trilium-src
+        run: |
+          set -o pipefail
+          pnpm --filter=server test trilium-core/src/routes/api/login.spec 2>&1 | tee "$GITHUB_WORKSPACE/agent220-sanity.log"
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent220 trilium protected-session isolation"
+            grep -h "AGENT220 " agent220-vitest.log 2>/dev/null || echo "AGENT220_RESULTS_MISSING"
+            grep -hE "Test Files|Tests " agent220-vitest.log agent220-sanity.log 2>/dev/null | tail -4 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent220-trilium-log
+          path: |
+            agent220-vitest.log
+            agent220-sanity.log
+          if-no-files-found: warn
