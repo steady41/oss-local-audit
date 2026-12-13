@@ -1,0 +1,110 @@
+name: agent197-documenso-c2c-verify
+
+# LOCAL OSS AUDIT verification only (agent197 DOCUMENSO-C2C, from agent189 §C2c):
+# Single-get envelope endpoints (envelope.get -> getEnvelopeById, output
+# ZEnvelopeSchema with ZEnvelopeRecipientLiteSchema token:true) return every
+# recipient signing token unmasked to a non-owner team MEMBER on an
+# EVERYONE-visibility envelope, while list endpoints mask via
+# maskRecipientTokensForDocument (find-envelopes.ts:287). Verified at service
+# level with a mocked Prisma client and fixture token ZZMARKER197 (fake).
+# No prod, no secrets.
+# Upstream files under tests-documenso-c2c/src are byte-for-byte copies of
+# documenso/documenso@<ref> packages/lib/...; CI diff-checks them against a
+# fresh upstream checkout. Only import-specifier resolution is stubbed
+# (@documenso/prisma client, @prisma/client enums = schema literals).
+on:
+  workflow_dispatch:
+    inputs:
+      documenso_ref:
+        description: "Documenso ref to check out"
+        required: true
+        default: "d95266f575cc37c1b1e154273ff474c680b41ed4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent197-documenso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Documenso @ ref (into documenso-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: documenso/documenso
+          ref: ${{ inputs.documenso_ref }}
+          path: documenso-src
+          persist-credentials: false
+
+      - name: Verify harness copies are byte-for-byte upstream files
+        run: |
+          set -e
+          for f in \
+            errors/app-error.ts \
+            constants/teams.ts \
+            constants/app.ts \
+            types/signature-level.ts \
+            utils/env.ts \
+            utils/teams.ts \
+            utils/envelope.ts \
+            utils/mask-recipient-tokens-for-document.ts \
+            utils/recipient-queries.ts \
+            utils/recipient-queries.test.ts \
+            server-only/team/get-team.ts \
+            server-only/envelope/get-envelope-by-id.ts
+          do
+            diff -u "documenso-src/packages/lib/$f" "tests-documenso-c2c/src/$f"
+            echo "VERBATIM OK $f"
+          done | tee agent197-verbatim.log
+
+      - name: Set up Node (upstream engines node >=24; npm pinned to upstream packageManager)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests-documenso-c2c/package-lock.json
+
+      - name: Pin npm + install harness deps
+        working-directory: tests-documenso-c2c
+        run: |
+          npm install -g npm@11.19.1
+          node -v; npm -v
+          npm ci --no-audit --no-fund
+
+      - name: Run existing related tests (sanity, upstream recipient-queries.test.ts verbatim)
+        working-directory: tests-documenso-c2c
+        run: |
+          set -o pipefail
+          npx vitest run src/utils/recipient-queries.test.ts --reporter=verbose 2>&1 | tee "$GITHUB_WORKSPACE/agent197-sanity.log"
+
+      - name: Run agent197 C2c test
+        working-directory: tests-documenso-c2c
+        run: |
+          set -o pipefail
+          npx vitest run src/server-only/envelope/agent197-c2c.test.ts --reporter=verbose 2>&1 | tee "$GITHUB_WORKSPACE/agent197-c2c.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent197 documenso C2c"
+            grep -h "AGENT197_RESULTS" agent197-c2c.log || echo "AGENT197_RESULTS not found (see log)"
+            grep -hE "^(Test Files|Tests) " agent197-sanity.log agent197-c2c.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs + verbatim record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent197-documenso-log
+          path: |
+            agent197-verbatim.log
+            agent197-sanity.log
+            agent197-c2c.log
+          if-no-files-found: ignore
