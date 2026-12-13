@@ -1,0 +1,43 @@
+name: nextjs-fixtures
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  nextjs-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install fixture deps (next 16.5.1)
+        working-directory: tests-nextjs
+        run: |
+          npm install --no-audit --no-fund
+          node -v
+          node -e "console.log('next', require('next/package.json').version)"
+      - name: Build prod fixture
+        working-directory: tests-nextjs
+        run: npm run build
+      - name: USECACHE probe (prod server, loopback)
+        run: bash tests-nextjs/probes/run-usecache.sh prod
+      - name: USECACHE probe (dev server, loopback)
+        run: bash tests-nextjs/probes/run-usecache.sh dev
+      - name: Rebuild prod fixture for CSRF probe
+        working-directory: tests-nextjs
+        run: |
+          rm -rf .next
+          npm run build
+      - name: NEXT-CSRF probe (prod server, loopback)
+        run: bash tests-nextjs/probes/run-csrf.sh prod
+      - name: Upload probe output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextjs-fixtures-output
+          path: output/
+          if-no-files-found: warn
