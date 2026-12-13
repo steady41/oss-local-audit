@@ -14,6 +14,7 @@ import (
 	apiv1 "github.com/OliveTin/OliveTin/gen/olivetin/api/v1"
 	config "github.com/OliveTin/OliveTin/internal/config"
 	"github.com/OliveTin/OliveTin/internal/executor"
+	"github.com/OliveTin/OliveTin/internal/installationinfo"
 )
 
 // Agent199: verify agent181 C3 (policy-enforcement gaps).
@@ -82,6 +83,13 @@ func agent199C3Config(allowDumps bool) *config.Config {
 
 func TestAgent199OliveTinC3PolicyGaps(t *testing.T) {
 	cfg := agent199C3Config(true)
+
+	// ServerDiagnostics marshals installationinfo.Config, a package global
+	// set only by main (main.go:302); nil in unit tests (iteration 1
+	// panicked in configToServerDiagnostics before any policy logic).
+	prevDiagnosticsConfig := installationinfo.Config
+	installationinfo.Config = cfg
+	defer func() { installationinfo.Config = prevDiagnosticsConfig }()
 	ex := executor.DefaultExecutor(cfg)
 	ex.RebuildActionMap()
 	binding := ex.FindBindingWithNoEntity(cfg.Actions[0])
