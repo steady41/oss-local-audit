@@ -1,5 +1,7 @@
 node_modules/
 *.log
+harnesses/gravatar/hovercards.bundle.mjs
+outputs/
 accounts.secrets
 admin-password.txt
 .env

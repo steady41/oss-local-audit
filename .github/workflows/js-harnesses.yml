@@ -1,0 +1,41 @@
+name: js-harnesses
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  harnesses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install deps (jsdom only; no DOMPurify needed)
+        working-directory: harnesses
+        run: npm install --no-audit --no-fund jsdom@20.0.3
+      # Gravatar SDK entry is TypeScript (vendored verbatim sources in
+      # harnesses/gravatar/vendor/, provenance in its README). Build the
+      # bundle the harness imports, via esbuild through npx (not committed).
+      - name: Build Gravatar Hovercards bundle with esbuild
+        run: |
+          npx -y esbuild@0.25.0 harnesses/gravatar/vendor/index.ts --bundle --format=esm --platform=browser --outfile=harnesses/gravatar/hovercards.bundle.mjs --log-level=warning
+          ls -l harnesses/gravatar/hovercards.bundle.mjs
+      - name: Run GitHub popup sim harness
+        run: |
+          set -o pipefail
+          mkdir -p outputs
+          node harnesses/github-sim.mjs 2>&1 | tee outputs/github-sim.json
+      - name: Run Gravatar hovercard harness
+        run: |
+          set -o pipefail
+          mkdir -p outputs
+          node harnesses/gravatar-hovercard.mjs 2>&1 | tee outputs/gravatar-hovercard.json
+      - name: Upload outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: js-harnesses-output
+          path: outputs/
+          if-no-files-found: warn

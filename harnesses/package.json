@@ -1,0 +1,9 @@
+{
+  "name": "ga6-js-harnesses",
+  "private": true,
+  "type": "module",
+  "description": "jsdom harnesses: GitHub popup sim + Gravatar hovercard SDK render (CI-built bundle from vendored TS)",
+  "dependencies": {
+    "jsdom": "20.0.3"
+  }
+}
