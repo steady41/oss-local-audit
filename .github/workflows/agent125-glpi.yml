@@ -1,0 +1,84 @@
+name: agent125-glpi
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent125-glpi]
+permissions:
+  contents: read
+jobs:
+  glpi-c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: glpi
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost -u root"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      GLPI_TARGET_SHA: "324505b8d443912350150be796ff6df7cd05c986"
+    steps:
+      - name: Checkout audit harness (this branch)
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - name: Checkout GLPI target
+        uses: actions/checkout@v4
+        with:
+          repository: glpi-project/glpi
+          ref: "324505b8d443912350150be796ff6df7cd05c986"
+          path: glpi
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: bcmath, curl, exif, fileinfo, gd, intl, ldap, mbstring, mysqli, redis, sodium, zip, xml, posix, tokenizer
+          tools: composer:v2
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install system deps for locales/build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gettext acl > /tmp/apt.log 2>&1 || cat /tmp/apt.log
+          php --version; composer --version; node --version; npm --version
+          php -m | tr '\n' ' '; echo
+      - name: Copy agent125 test into GLPI tree
+        run: |
+          cp harness/tests-glpi-125/Agent125GlpiC1Test.php glpi/tests/functional/Agent125GlpiC1Test.php
+          php -l glpi/tests/functional/Agent125GlpiC1Test.php
+          ls -l glpi/tests/functional/Agent125GlpiC1Test.php
+      - name: Build dependencies (upstream init_build equivalent)
+        working-directory: glpi
+        run: php bin/console dependencies install --composer-options="--ignore-platform-req=php+ --prefer-dist --no-progress" 2>&1 | tee ../deps.log; test -f vendor/autoload.php && test -d public/lib && echo DEPS_OK || (echo DEPS_FAIL; tail -n 100 ../deps.log; exit 1)
+      - name: Install GLPI test DB (upstream test_install equivalent, --env=testing)
+        working-directory: glpi
+        run: |
+          php bin/console database:install --env=testing --ansi --no-interaction --force --reconfigure --db-name=glpi --db-host=127.0.0.1 --db-port=3306 --db-user=root --db-password="" 2>&1 | tee ../dbinstall.log
+          php bin/console database:check_schema_integrity --env=testing --ansi --no-interaction 2>&1 | tee -a ../dbinstall.log || true
+          ls -l tests/config/config_db.php tests/config/oauth.pem 2>&1 | head -n 20
+      - name: Sanity - existing ITIL entity-change control test
+        working-directory: glpi
+        run: |
+          vendor/bin/phpunit --filter 'testMoveOpenItilToEntityWithoutAccess' tests/functional/CommonITILObjectEntityChangeTest.php 2>&1 | tee ../sanity.log
+          grep -E "OK|FAILURES|Tests:" ../sanity.log | head -n 20
+      - name: Agent125 C1 test via API updateItems
+        working-directory: glpi
+        run: |
+          set +e
+          vendor/bin/phpunit --filter Agent125GlpiC1Test tests/functional/Agent125GlpiC1Test.php 2>&1 | tee ../agent125.log
+          echo "phpunit_exit=${PIPESTATUS[0]}"
+          grep -E "AG125|OK \(|FAILURES|Tests:|assertions" ../agent125.log | head -n 120 || true
+          grep -E "AG125" ../agent125.log > ../agent125-markers.txt || true
+          cat ../agent125-markers.txt
+      - name: Show markers (always)
+        if: always()
+        run: |
+          echo "=== markers ==="; cat agent125-markers.txt 2>/dev/null || echo none
+          echo "=== sanity tail ==="; tail -n 40 sanity.log 2>/dev/null || true
+          echo "=== agent125 tail ==="; tail -n 120 agent125.log 2>/dev/null || true
