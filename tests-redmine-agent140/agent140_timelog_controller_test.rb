@@ -42,7 +42,7 @@ class Agent140TimelogControllerTest < Redmine::ControllerTest
     assert issue.is_private
     assert_not_equal attacker.id, issue.author_id
     assert_nil issue.assigned_to_id
-    assert_equal false, visible, 'precondition: private issue must be invisible to attacker (Developer/default visibility)'
+    assert !visible, 'precondition: private issue must be invisible to attacker (Developer/default visibility)'
 
     # --- model-level diagnostic probe (no save): does constructor assignment
     # leave issue_id_changed? true when safe_attributes= runs without issue_id?

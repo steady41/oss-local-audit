@@ -52,14 +52,7 @@ jobs:
         with:
           ruby-version: '3.3'
 
-      - name: Install gems
-        working-directory: redmine-src
-        run: |
-          gem install bundler --no-document
-          bundle install --jobs 4 --retry 3 2>&1 | tee "$GITHUB_WORKSPACE/agent140-bundle.log"
-          bundle --version; ruby --version
-
-      - name: Prepare sqlite3 test database (upstream sqlite3 config)
+      - name: Write sqlite3 database.yml BEFORE bundle install (Gemfile selects DB gem from it)
         working-directory: redmine-src
         run: |
           cat > config/database.yml <<'EOF'
@@ -67,6 +60,21 @@ jobs:
             adapter: sqlite3
             database: db/test.sqlite3
           EOF
+          cat config/database.yml
+
+      - name: Install gems
+        working-directory: redmine-src
+        run: |
+          set -o pipefail
+          gem install bundler --no-document
+          bundle install --jobs 4 --retry 3 2>&1 | tee "$GITHUB_WORKSPACE/agent140-bundle.log"
+          bundle --version; ruby --version
+          bundle list 2>/dev/null | grep -i sqlite3 || true
+
+      - name: Prepare sqlite3 test database (upstream sqlite3 config)
+        working-directory: redmine-src
+        run: |
+          set -o pipefail
           RAILS_ENV=test bundle exec rake db:create db:migrate 2>&1 | tee "$GITHUB_WORKSPACE/agent140-db.log"
 
       - name: Sanity - existing timelog examples
