@@ -61,7 +61,7 @@ jobs:
         run: |
           gen_app() {
             envname="$1"; uid="$2"
-            app=$(GA2_UID="$uid" php wp-cli.phar --path=wp-site eval 'require_once ABSPATH."wp-admin/includes/application-passwords.php"; $r=WP_Application_Passwords::create_application_password((int)getenv("GA2_UID"), "ga2-ci"); if (is_wp_error($r)) { fwrite(STDERR, "APPGEN_FAIL\n"); exit(1); } echo preg_replace("/\s+/", "", $r[0]);')
+            app=$(GA2_UID="$uid" php wp-cli.phar --path=wp-site eval '$f=ABSPATH."wp-includes/class-wp-application-passwords.php"; if (file_exists($f)) { require_once $f; } else { require_once ABSPATH."wp-admin/includes/application-passwords.php"; } $r=WP_Application_Passwords::create_application_password((int)getenv("GA2_UID"), "ga2-ci"); if (is_wp_error($r)) { fwrite(STDERR, "APPGEN_FAIL\n"); exit(1); } echo preg_replace("/\s+/", "", $r[0]);')
             if [ -z "$app" ]; then echo "app password generation failed for $envname"; exit 1; fi
             echo "::add-mask::$app"
             echo "$envname=$app" >> "$GITHUB_ENV"
