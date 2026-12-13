@@ -71,7 +71,7 @@ jobs:
           cp -v .env.testing.example .env.testing
           composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
 
-      - name: Setup Laravel (upstream tests-mysql: key, migrate, passport)
+      - name: "Setup Laravel (upstream tests-mysql key/migrate/passport)"
         working-directory: snipe-src
         run: |
           php artisan key:generate
