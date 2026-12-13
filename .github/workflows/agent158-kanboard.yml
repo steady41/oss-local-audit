@@ -1,0 +1,103 @@
+name: agent158-kanboard-c1-verify
+
+# Local OSS audit CI only (agent158 verify of agent123 section C1):
+# custom project role literally named "project-manager" yields manager ACL.
+# No prod, ephemeral sqlite :memory: only. Kanboard @ ff5a9ce.
+# Upstream CI (.github/workflows/unit_tests.yml Sqlite-PHP8 job):
+#   ubuntu-24.04, composer validate, composer install --prefer-dist,
+#   ./vendor/bin/phpunit -c tests/units.sqlite.xml
+# (Verified: tasks brief said tests/units/phpunit.xml; actual upstream
+# file at ff5a9ce is tests/units.sqlite.xml with DB_DRIVER=sqlite,
+# DB_FILENAME=:memory:.)
+on:
+  workflow_dispatch:
+    inputs:
+      kanboard_ref:
+        description: "kanboard ref to check out"
+        required: true
+        default: "ff5a9cebcf3074f12872f72745263eb21871c8ab"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent158-kanboard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AGENT158_RESULTS: ${{ github.workspace }}/agent158_results.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout kanboard @ ff5a9ce
+        uses: actions/checkout@v4
+        with:
+          repository: kanboard/kanboard
+          ref: ${{ inputs.kanboard_ref }}
+          path: kanboard-src
+          persist-credentials: false
+
+      - name: Verify upstream phpunit sqlite config
+        run: |
+          cat kanboard-src/tests/units.sqlite.xml
+          git -C kanboard-src rev-parse HEAD
+
+      - name: Drop in agent158 test (into kanboard checkout only)
+        run: |
+          cp agent158-kanboard/Agent158ProjectManagerCollisionTest.php kanboard-src/tests/units/Helper/Agent158ProjectManagerCollisionTest.php
+          git -C kanboard-src status --short | head -20
+
+      - name: Set up PHP 8.3 + composer (upstream composer.json: php>=8.1, phpunit ^12)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: dom, gd, mbstring, pdo_sqlite, simplexml, xml, ctype, filter, session, hash, openssl, json
+          tools: composer:v2
+
+      - name: Composer install (upstream unit_tests.yml)
+        working-directory: kanboard-src
+        run: |
+          composer validate --no-check-publish
+          composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Sanity existing Role/ProjectRole tests
+        working-directory: kanboard-src
+        run: |
+          set -o pipefail
+          ./vendor/bin/phpunit -c tests/units.sqlite.xml tests/units/Core/Security/RoleTest.php tests/units/Model/ProjectRoleModelTest.php tests/units/Model/ProjectUserRoleTest.php tests/units/Helper/ProjectRoleHelperTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent158-sanity.log"
+
+      - name: Run agent158 C1 test
+        working-directory: kanboard-src
+        run: |
+          set -o pipefail
+          : > "$AGENT158_RESULTS"
+          ./vendor/bin/phpunit -c tests/units.sqlite.xml tests/units/Helper/Agent158ProjectManagerCollisionTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent158-phpunit.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent158 kanboard C1"
+            cat agent158_results.txt 2>/dev/null || echo "AGENT158_RESULTS_FILE_MISSING"
+            grep -h "AGENT158_" agent158-phpunit.log 2>/dev/null | head -60 || true
+            echo "sanity_tests:"
+            grep -E "OK \(|FAILURES|Tests:" agent158-sanity.log 2>/dev/null | head -5 || true
+            echo "agent158_tests:"
+            grep -E "OK \(|FAILURES|Tests:" agent158-phpunit.log 2>/dev/null | head -5 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat agent158_results.txt 2>/dev/null || true
+
+      - name: Upload evidence logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent158-kanboard-logs
+          path: |
+            agent158_results.txt
+            agent158-sanity.log
+            agent158-phpunit.log
+          if-no-files-found: warn
