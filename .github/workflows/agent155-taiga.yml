@@ -1,0 +1,102 @@
+name: agent155-taiga-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent137 C1): Taiga UserStory
+# generated_from_issue/task cross-project origin leak @ ac6755f.
+# Mirrors upstream taiga-back .github/workflows/tests-and-coverall.yml:
+# Python 3.10, postgres:13 (+ rabbitmq) services,
+# pip install -r requirements.txt -r requirements-devel.txt,
+# pytest with tests.config (pytest.ini DJANGO_SETTINGS_MODULE=tests.config;
+# GITHUB_WORKFLOW env selects postgres/postgres taiga DB in tests/config.py).
+# No prod instances, no submissions, no real secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      taiga_ref:
+        description: "taigaio/taiga-back ref to check out"
+        required: true
+        default: "ac6755fa83cbeab3e713d4bccaa2530d3fe7e4f3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent155-taiga-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:13
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: taiga
+        ports:
+          - 5432:5432
+        options: '--health-cmd "pg_isready" --health-interval 5s --health-timeout 5s --health-retries 6 --health-start-period 20s'
+      rabbitmq:
+        image: rabbitmq
+        ports:
+          - 5672:5672
+        options: '--health-cmd "rabbitmqctl status" --health-interval 5s --health-timeout 5s --health-retries 6 --health-start-period 20s'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout taigaio/taiga-back @ ${{ inputs.taiga_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: taigaio/taiga-back
+          ref: ${{ inputs.taiga_ref }}
+          path: taiga-src
+          persist-credentials: false
+
+      - name: Drop in agent155 C1 test (into taiga checkout only)
+        run: |
+          cp tests-agent155-taiga/test_agent155_c1.py \
+            taiga-src/tests/integration/test_agent155_c1.py
+          git -C taiga-src rev-parse HEAD
+
+      - name: Set up Python 3.10 (upstream matrix)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies (upstream)
+        working-directory: taiga-src
+        run: |
+          python -m pip install --upgrade pip wheel
+          pip install -r requirements.txt -r requirements-devel.txt
+          pip list 2>/dev/null | grep -i -E "^(Django|pytest|factory)" | head -20
+
+      - name: Run sanity (existing userstories file + promote) + agent155 C1
+        working-directory: taiga-src
+        env:
+          GITHUB_WORKFLOW: agent155-taiga-c1-verify
+        run: |
+          set -o pipefail
+          python -m pytest -v -s --tb=short -p no:cacheprovider \
+            tests/integration/test_agent155_c1.py \
+            tests/integration/test_userstories.py \
+            "tests/integration/test_issues.py::test_promote_issue_to_us" \
+            "tests/integration/test_tasks.py::test_promote_task_to_us" \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent155-pytest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent155 taiga C1"
+            grep -h "AGENT155_RESULTS" agent155-pytest.log || echo "AGENT155_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent155-pytest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent155-taiga-c1-log
+          path: agent155-pytest.log
+          if-no-files-found: ignore
