@@ -53,12 +53,14 @@ jobs:
           path: taiga-src
           persist-credentials: false
 
-      - name: Drop in agent155 C1 + agent163 C2 tests (into taiga checkout only)
+      - name: Drop in agent155 C1 + agent163 C2 + agent168 C3 tests (into taiga checkout only)
         run: |
           cp tests-agent155-taiga/test_agent155_c1.py \
             taiga-src/tests/integration/test_agent155_c1.py
           cp tests-agent163-taiga/test_agent163_c2.py \
             taiga-src/tests/integration/test_agent163_c2.py
+          cp tests-agent168-taiga/test_agent168_c3.py \
+            taiga-src/tests/integration/test_agent168_c3.py
           git -C taiga-src rev-parse HEAD
 
       - name: Set up Python 3.10 (upstream matrix)
@@ -73,7 +75,7 @@ jobs:
           pip install -r requirements.txt -r requirements-devel.txt
           pip list 2>/dev/null | grep -i -E "^(Django|pytest|factory)" | head -20
 
-      - name: Run sanity (existing userstories file + promote) + agent155 C1 + agent163 C2
+      - name: Run sanity (existing userstories file + promote) + agent155 C1 + agent163 C2 + agent168 C3
         working-directory: taiga-src
         env:
           GITHUB_WORKFLOW: agent155-taiga-c1-verify
@@ -82,12 +84,15 @@ jobs:
           python -m pytest -v -s --tb=short -p no:cacheprovider \
             tests/integration/test_agent155_c1.py \
             tests/integration/test_agent163_c2.py \
+            tests/integration/test_agent168_c3.py \
             tests/integration/test_userstories.py \
             "tests/integration/test_issues.py::test_promote_issue_to_us" \
             "tests/integration/test_tasks.py::test_promote_task_to_us" \
             "tests/integration/resources_permissions/test_epics_related_userstories_resources.py::test_epic_related_userstories_create" \
             "tests/integration/resources_permissions/test_epics_related_userstories_resources.py::test_bulk_create_requires_permissions_on_epic_and_story_project" \
             "tests/integration/resources_permissions/test_epics_related_userstories_resources.py::test_bulk_create_related_userstories_cross_project" \
+            "tests/integration/test_projects.py::test_swimlane_bulk_update_order" \
+            "tests/integration/resources_permissions/test_projects_choices_resources.py::test_swimlane_action_bulk_update_order" \
             2>&1 | tee "$GITHUB_WORKSPACE/agent155-pytest.log"
 
       - name: Job summary (booleans only)
@@ -98,6 +103,8 @@ jobs:
             grep -h "AGENT155_RESULTS" agent155-pytest.log || echo "AGENT155_RESULTS not found (see log)"
             echo "## agent163 taiga C2"
             grep -h "AGENT163_RESULTS" agent155-pytest.log || echo "AGENT163_RESULTS not found (see log)"
+            echo "## agent168 taiga C3"
+            grep -h "AGENT168_RESULTS" agent155-pytest.log || echo "AGENT168_RESULTS not found (see log)"
             grep -hE "[0-9]+ (passed|failed|error)" agent155-pytest.log | tail -1 || true
           } >> "$GITHUB_STEP_SUMMARY"
 
