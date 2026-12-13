@@ -100,14 +100,15 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          uv run manage.py test --keepdb -v 1 authentik.sources.scim.tests.test_groups authentik.sources.scim.tests.test_users 2>&1 | tee ../scim-sanity.log
+          uv run manage.py test --keepdb -v 1 authentik/sources/scim/tests/test_groups.py authentik/sources/scim/tests/test_users.py 2>&1 | tee ../scim-sanity.log
           grep -E "^(OK|FAILED|Ran )" ../scim-sanity.log | tail -5 || true
       - name: Agent116 C1/C1b test (booleans only)
+        if: always()
         working-directory: authentik
         shell: bash
         run: |
           set -o pipefail
-          uv run manage.py test --keepdb -v 2 authentik.sources.scim.tests.test_agent116_scim_groups 2>&1 | tee ../agent116-test.log
+          uv run manage.py test --keepdb --no-capture -v 2 authentik/sources/scim/tests/test_agent116_scim_groups.py 2>&1 | tee ../agent116-test.log
           echo "---AGENT116-BOOLEANS---"
           grep -E "AGENT116-(C1|CONTROL|C1B)" ../agent116-test.log || echo "AGENT116-BOOLEANS-NOT-FOUND"
       - name: Upload logs
