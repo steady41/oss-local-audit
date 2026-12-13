@@ -52,6 +52,8 @@ jobs:
 
       - name: Setup pnpm (packageManager field)
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 upstream pin
+        with:
+          package_json_file: ghost-src/package.json
 
       - name: Setup Node
         uses: actions/setup-node@v4
