@@ -1,0 +1,36 @@
+name: reader-fuzz
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "harness entry"
+        required: true
+        default: "run.mjs"
+        type: choice
+        options: ["run.mjs", "run_posts.mjs"]
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install deps
+        working-directory: fuzz/reader
+        run: |
+          npm init -y >/dev/null 2>&1 || true
+          npm install --no-audit --no-fund jsdom@20.0.3 dompurify@3.5.1
+      - name: Run harness
+        working-directory: fuzz/reader
+        run: node ${{ inputs.script }} 2>&1 | tee harness-output.txt
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reader-fuzz-output
+          path: fuzz/reader/harness-output.txt
+          if-no-files-found: warn

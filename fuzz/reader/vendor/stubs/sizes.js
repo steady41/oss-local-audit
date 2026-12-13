@@ -1,0 +1,1 @@
+export const READER_CONTENT_WIDTH=600;
