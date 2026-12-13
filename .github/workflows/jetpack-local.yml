@@ -1,0 +1,43 @@
+name: jetpack-local
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  jetpack-local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootpw-dummy-local
+          MYSQL_DATABASE: wordpress
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd="mysqladmin ping -prootpw-dummy-local"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mysqli, mbstring, zip
+      - name: Run Jetpack Tier-0 probes (loopback, disconnected, no cookies)
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "3306"
+          DB_NAME: wordpress
+          DB_USER: root
+          DB_PASS: rootpw-dummy-local
+        run: |
+          set -o pipefail
+          bash tests-jetpack/script.sh 2>&1 | tee tests-jetpack/run.log
+      - name: Upload redacted results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jetpack-local-results
+          path: tests-jetpack/results.json
+          if-no-files-found: warn
