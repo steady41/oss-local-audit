@@ -304,6 +304,35 @@ probe identity_connect_module_active "comments/identity/connect" identity "chall
 wpcli eval '$m = get_option("jetpack_active_modules", array()); if (is_array($m)) { $m = array_values(array_diff($m, array("comments"))); update_option("jetpack_active_modules", $m); } echo "removed";' >/dev/null 2>&1 || true
 set_meta "comments_module_cleanup_attempted" "1"
 
+log "probe 2c (best-effort): forced in-process dispatch with Comments module manually included"
+FORCED_OUT="$(wpcli eval '
+  $status = "err"; $code = "err"; $keys = "";
+  if (class_exists("Jetpack")) {
+    $p = Jetpack::get_module_path("comments");
+    if (is_string($p) && $p !== "" && file_exists($p)) { include_once $p; }
+  }
+  $req = new WP_REST_Request("GET", "/wpcom/v2/comments/identity/connect");
+  $req->set_param("challenge", str_repeat("a", 32));
+  $res = rest_do_request($req);
+  $status = $res->get_status();
+  $data = $res->get_data();
+  if (is_array($data)) { $keys = implode(",", array_keys($data)); $code = isset($data["code"]) ? (string) $data["code"] : ""; }
+  elseif (is_wp_error($data)) { $code = $data->get_error_code(); $keys = "wp_error"; }
+  echo "forced_status=" . $status . " forced_code=" . $code . " forced_keys=" . $keys;
+' 2>/dev/null | tail -c 1000)"
+FORCED_STATUS="$(printf '%s' "$FORCED_OUT" | grep -o 'forced_status=[0-9]*' | head -n1 | cut -d= -f2)"
+FORCED_CODE="$(printf '%s' "$FORCED_OUT" | grep -o 'forced_code=[^ ]*' | head -n1 | cut -d= -f2)"
+FORCED_KEYS="$(printf '%s' "$FORCED_OUT" | grep -o 'forced_keys=[^ ]*' | head -n1 | cut -d= -f2)"
+if [ -n "$FORCED_STATUS" ]; then
+  set_meta "identity_forced_status" "$FORCED_STATUS"
+  set_meta "identity_forced_code" "$FORCED_CODE"
+  set_meta "identity_forced_keys" "${FORCED_KEYS:-}"
+else
+  set_meta "identity_forced_status" "unparsed"
+  log "forced dispatch unparsed (tail: $(printf '%s' "$FORCED_OUT" | tail -c 300))"
+fi
+log "forced dispatch: status=${FORCED_STATUS:-unparsed} code=${FORCED_CODE:-} keys=${FORCED_KEYS:-}"
+
 log "probe 3a: hello"
 probe hello "hello" hello
 
