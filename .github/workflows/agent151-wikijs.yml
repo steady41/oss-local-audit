@@ -1,0 +1,71 @@
+name: agent151-wikijs-tag-history
+
+# Local OSS audit CI only (agent113 §C2): Wiki.js GraphQL pages.version
+# ignores TAG deny for read:history, REST /h honours it. requarks/wiki
+# v2.5.315, sqlite on 127.0.0.1, ephemeral in-runner creds only, generated
+# at runtime and never printed. Booleans only in summary/results.
+on:
+  workflow_dispatch:
+    inputs:
+      wiki_ref:
+        description: "requarks/wiki ref"
+        required: true
+        default: "v2.5.315"
+permissions:
+  contents: read
+concurrency:
+  group: agent151-wikijs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout requarks/wiki @ v2.5.315
+        uses: actions/checkout@v4
+        with:
+          repository: requarks/wiki
+          ref: ${{ inputs.wiki_ref }}
+          path: wiki-src
+          persist-credentials: false
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Native build tools (sqlite3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3 make g++
+      - name: Install Wiki.js deps (yarn frozen)
+        working-directory: wiki-src
+        run: |
+          corepack enable
+          corepack prepare yarn@1.22.22 --activate
+          yarn --version
+          git rev-parse HEAD
+          yarn install --frozen-lockfile --network-timeout 600000
+          node -e "require('sqlite3'); console.log('sqlite3-load-ok')"
+      - name: Run agent151 harness (GraphQL version vs REST /h)
+        run: |
+          set -o pipefail
+          python3 tests-wikijs151/run151.py --wiki-dir wiki-src --out agent151_results.json --log agent151-server.log 2>&1 | tee agent151-run.log
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent151 wikijs TAG history (§C2)"
+            cat agent151_results.json 2>/dev/null || echo "AGENT151_RESULTS_MISSING"
+            grep -h "AGENT151_RESULTS" agent151-run.log 2>/dev/null || true
+            tail -n 40 agent151-server.log 2>/dev/null | sed -E 's/(jwt|token|password)[^ ]*/\1 [redacted]/Ig' || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload results + logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent151-wikijs-output
+          path: |
+            agent151_results.json
+            agent151-run.log
+            agent151-server.log
+          if-no-files-found: ignore
