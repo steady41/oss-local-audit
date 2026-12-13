@@ -12,6 +12,13 @@ on:
         description: "zitadel ref to check out"
         required: true
         default: "04f8441ea77566435d8ed616a797a8d8655b5127"
+  # Branch-only workflow_dispatch 404s (not on default branch); this
+  # branch-scoped push trigger (agent100/agent115 pattern) registers/runs it.
+  push:
+    branches: [agent121-zitadel]
+    paths:
+      - ".github/workflows/agent121-zitadel.yml"
+      - "tests-agent121-zitadel/**"
 
 permissions:
   contents: read
@@ -33,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: zitadel/zitadel
-          ref: ${{ inputs.zitadel_ref }}
+          ref: ${{ inputs.zitadel_ref || '04f8441ea77566435d8ed616a797a8d8655b5127' }}
           path: zitadel-src
           fetch-depth: 0
           persist-credentials: false
