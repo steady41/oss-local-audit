@@ -1,0 +1,98 @@
+name: agent202-wekan-c1-verify
+
+# Agent202 WEKAN-C1 (agent187 SS C1): shared custom field boardIds=[A,B];
+# write-member of A only PUT/DELETE /api/boards/A/custom-fields/F (only
+# checkBoardWriteAccess(A) in server/models/customFields.js:179,330);
+# delete's before.remove (91-102) pulls values from cards on ALL boardIds.
+# Harness inspection at wekan@8e2364a:
+#  - package.json "test": meteor test --full-app --once --driver-package
+#    meteortesting:mocha (server/lib/tests via Meteor); upstream's only GH
+#    job for it is .github/workflows/playwright.yml.DISABLED (45min timeout).
+#  - package.json "test:unit:node": node tests/run-node-suites.cjs, which
+#    discovers tests/*.test.cjs incl. restCustomFieldUpdate/Delete and
+#    customFieldGlobalBleed -- the suites that execute the registered REST
+#    handlers. This workflow uses that accepted node harness for the
+#    relevant suites + the added agent202 suite. Boundary: handler/hook
+#    level, NOT full Meteor+Mongo runtime (see test file header).
+# No prod, no secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      wekan_ref:
+        description: "wekan ref to check out"
+        required: true
+        default: "8e2364a6e93a9f3d60cb73f0b1136c10acc10bc5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent202-wekan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout wekan @ ref (into wekan-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: wekan/wekan
+          ref: ${{ inputs.wekan_ref }}
+          path: wekan-src
+          persist-credentials: false
+
+      - name: Set up Node (upstream package.json has no engines pin for node suites; disabled GH workflow used Node 26, node suites are plain node)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Show upstream ref + versions + upstream test scripts
+        working-directory: wekan-src
+        run: |
+          git rev-parse HEAD
+          node --version
+          python3 -c "import json; s=json.load(open('package.json'))['scripts']; print('test='+s.get('test','')); print('test:unit:node='+s.get('test:unit:node',''))"
+          ls tests/restCustomFieldUpdate.test.cjs tests/restCustomFieldDelete.test.cjs tests/customFieldGlobalBleed.test.cjs tests/run-node-suites.cjs server/models/customFields.js
+
+      - name: Run upstream relevant node suites (sanity: handler harness works at this ref)
+        working-directory: wekan-src
+        run: |
+          set -o pipefail
+          node tests/run-node-suites.cjs restCustomField customFieldGlobalBleed 2>&1 | tee "$GITHUB_WORKSPACE/agent202-upstream.log"
+
+      - name: Drop in agent202 C1 test (into wekan-src checkout only)
+        run: |
+          cp tests-wekan-c1/agent202WekanC1.test.cjs wekan-src/tests/agent202WekanC1.test.cjs
+          git -C wekan-src status --short | head -20
+
+      - name: Run agent202 C1 test (direct + via upstream runner filtered)
+        working-directory: wekan-src
+        run: |
+          set -o pipefail
+          node tests/agent202WekanC1.test.cjs 2>&1 | tee "$GITHUB_WORKSPACE/agent202-c1.log"
+          node tests/run-node-suites.cjs agent202WekanC1 2>&1 | tee -a "$GITHUB_WORKSPACE/agent202-c1.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent202 wekan C1"
+            grep -h "AGENT202_RESULTS" agent202-c1.log || echo "AGENT202_RESULTS not found (see log)"
+            grep -h "AGENT202_CONFIRMED" agent202-c1.log || true
+            grep -hE "node suites:.*failed" agent202-upstream.log agent202-c1.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent202-wekan-log
+          path: |
+            agent202-upstream.log
+            agent202-c1.log
+          if-no-files-found: ignore
