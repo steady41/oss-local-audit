@@ -1,0 +1,81 @@
+name: agent152-mantis-retry
+
+# Local OSS audit CI only (agent117 TOP): manage_proj_user_copy.php SRC check.
+# mantisbt @ f7292e5, mariadb service, web installer via curl (upstream docs
+# README + build/ci_install_mantis.sh params), curl harness in agent152-mantis/.
+# Throwaway in-runner DB creds only; harness never prints passwords/tokens.
+on:
+  workflow_dispatch:
+    inputs:
+      mantis_ref:
+        description: "mantisbt ref"
+        required: true
+        default: "f7292e58253252de523c64bf010c34ae82a6a6c9"
+permissions:
+  contents: read
+concurrency:
+  group: agent152-mantis-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mantis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root-ci-throwaway
+          MARIADB_DATABASE: bugtracker
+        options: >-
+          --health-cmd "mariadb-admin ping -h localhost -uroot -proot-ci-throwaway"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+        ports:
+          - 3306:3306
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_NAME: bugtracker
+      DB_USER: root
+      DB_PASS: root-ci-throwaway
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout mantisbt @ f7292e5
+        uses: actions/checkout@v4
+        with:
+          repository: mantisbt/mantisbt
+          ref: ${{ inputs.mantis_ref }}
+          path: mantis-src
+          persist-credentials: false
+      - name: Setup PHP (upstream ci_install/phpunit set)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mysqli, mbstring, json, tokenizer, curl, gd, fileinfo, soap, zlib, xml, zip, intl
+          tools: composer
+      - name: Composer install + config writable
+        working-directory: mantis-src
+        run: |
+          git rev-parse HEAD
+          composer install --no-interaction --prefer-dist 2>&1 | tail -5
+          chmod 777 config/
+      - name: Curl harness (install + seed + login/token/reauth/copy)
+        env:
+          SRC_DIR: ${{ github.workspace }}/mantis-src
+        run: bash agent152-mantis/harness.sh 2>&1 | tee agent152-harness.log
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent152 mantis retry"
+            cat agent152_results.txt 2>/dev/null || echo "AGENT152_RESULTS_FILE_MISSING"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent152-mantis-log
+          path: |
+            agent152_results.txt
+            agent152-harness.log
+            agent152-evidence/harness.log
+          if-no-files-found: ignore
