@@ -85,14 +85,16 @@ jobs:
             fi
             # v12: unauthenticated GET /server/health -> 403 ForbiddenError by design
             # (services/server.ts health()); any HTTP response proves the app is listening.
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8055/server/health 2>/dev/null || echo 000)
-            if [ "$code" != "000" ]; then
-              echo "directus responding after ${i} tries (health http_code=${code}; 403 expected unauthenticated)"
-              exit 0
-            fi
-            sleep 3
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8055/server/health 2>/dev/null || true)
+            case "$code" in
+              200|403|[1-9][0-9][0-9])
+                echo "directus responding after ${i} tries (health http_code=${code}; 403 expected unauthenticated)"
+                exit 0
+                ;;
+            esac
+            sleep 5
           done
-          echo "directus did not become healthy in 180s"
+          echo "directus did not become healthy in ~300s"
           docker logs --tail 60 directus100 2>&1 | sed -E 's/(password|SECRET|secret)[^ ]*/\1=REDACTED/g' | tail -60 || true
           exit 1
 
