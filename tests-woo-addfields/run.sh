@@ -115,13 +115,26 @@ wpcli eval-file "$SCRIPT_DIR/setup.php" > "$IL2_OUT/facts-raw.txt" 2>>"$SETUP_LO
 python3 - "$IL2_OUT/facts-raw.txt" "$IL2_OUT/facts.json" <<'PYEOF'
 import json, sys
 raw = open(sys.argv[1]).read()
-i, j = raw.rfind("{"), raw.rfind("}") + 1
-facts = json.loads(raw[i:j])
+dec = json.JSONDecoder()
+facts = None
+for i, ch in enumerate(raw):
+    if ch != "{":
+        continue
+    try:
+        obj, _end = dec.raw_decode(raw[i:])
+    except Exception:
+        continue
+    if isinstance(obj, dict) and "product_id" in obj:
+        facts = obj
+        break
+if facts is None:
+    sys.exit("no facts JSON object with product_id in setup output (tail): " + raw[-500:])
 json.dump(facts, open(sys.argv[2], "w"), indent=1)
 print("facts product_id=%s woo=%s wp=%s checkout_swapped=%s" % (
     facts.get("product_id"), facts.get("woo_version"), facts.get("wp_version"),
     facts.get("checkout_swapped_to_classic")))
 PYEOF
+[ -s "$IL2_OUT/facts.json" ] || { note "FAIL facts.json not produced (see traceback above)"; exit 1; }
 note "facts_ok product/woo/wp above; checkout page = classic shortcode, guest checkout on, COD on, flat_rate present"
 
 # ---- Loopback server (plain permalinks; no router needed) ----

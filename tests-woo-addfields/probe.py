@@ -76,14 +76,17 @@ def wp(*args, timeout=180):
 
 def wp_json_file(name, *args):
     rc, out, err = wp("eval-file", os.path.join(SCRIPT_DIR, name), *args)
-    j = out.rfind("{")
-    k = out.rfind("}") + 1
-    if j < 0 or k <= j:
-        return rc, None, (err or out)[-400:]
-    try:
-        return rc, json.loads(out[j:k]), err[-300:]
-    except Exception as e:  # noqa: BLE001
-        return rc, None, f"json parse: {e}: {(err or out)[-300:]}"
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(out):
+        if ch != "{":
+            continue
+        try:
+            obj, _end = dec.raw_decode(out[i:])
+        except Exception:
+            continue
+        if isinstance(obj, dict) and ("meta" in obj or "user_meta" in obj or "id" in obj):
+            return rc, obj, err[-300:]
+    return rc, None, f"no JSON object in wp output tail: {(err or out)[-400:]}"
 
 
 def counts(text):
@@ -467,6 +470,8 @@ def main():
 
     if cust_id:
         rc, cust, err = wp_json_file("dump-customer.php", str(cust_id))
+        if not isinstance(cust, dict):
+            cust = {}
         R["stored"]["myacct_customer"] = cust
         um = (cust or {}).get("user_meta", {}) if isinstance(cust, dict) else {}
         # get_user_meta values may be lists; normalize scalars for compare
@@ -560,8 +565,12 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as e:  # noqa: BLE001
+        import traceback
+        tb = traceback.format_exc()
         line(f"FAIL probe_exception {type(e).__name__}: {e}")
-        R["checks"].append({"name": "probe_exception", "pass": False, "detail": str(e)[:300]})
+        print(tb[-1500:], flush=True)
+        R["steps"]["probe_exception_traceback_tail"] = tb[-1500:]
+        R["checks"].append({"name": "probe_exception", "pass": False, "detail": f"{e} | {tb[-600:]}"})
         try:
             os.makedirs(OUT, exist_ok=True)
             with open(os.path.join(OUT, "results.json"), "w") as f:
