@@ -1,0 +1,101 @@
+name: agent184-coolify-verify
+
+# LOCAL OSS AUDIT verification only (agent184 COOLIFY-TOP-VERIFY, from agent177 TOP):
+# DatabasesController::logs_by_uuid and ServicesController::logs_by_uuid lack
+# authorize('view') unlike Applications/ServiceApplications siblings; protection
+# claimed only via VisibleThroughAccessGrants global scope in the query helpers.
+# No prod, no secrets in repo/logs; test DB is upstream SQLite :memory:/testing.
+# Mirrors upstream coollabsio/coolify@3d00c4a .github/workflows/test-suite.yaml:
+# PHP 8.4 (bcmath, pcntl, pdo_pgsql, pdo_sqlite, redis, sockets, sodium, sqlite3, zip),
+# composer install, npm ci + npm run build, php artisan test (SQLite lane, DB_CONNECTION=testing
+# forced by phpunit.xml; .env.testing committed upstream).
+on:
+  workflow_dispatch:
+    inputs:
+      coolify_ref:
+        description: "coolify ref to check out"
+        required: true
+        default: "3d00c4a8e9f1c7c64412f47bf504544a97a142d8"
+  push:
+    branches: [agent184-coolify]
+    paths:
+      - ".github/workflows/agent184-coolify.yml"
+      - "tests-coolify-agent184/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent184-coolify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Checkout coolify @ ref FULL (into coolify-src only)
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: coollabsio/coolify
+          ref: ${{ inputs.coolify_ref || '3d00c4a8e9f1c7c64412f47bf504544a97a142d8' }}
+          path: coolify-src
+          persist-credentials: false
+
+      - name: Drop in agent184 test (into coolify checkout only)
+        run: |
+          cp tests-coolify-agent184/Agent184CoolifyLogsTest.php \
+            coolify-src/tests/Feature/Api/Agent184CoolifyLogsTest.php
+          git -C coolify-src rev-parse HEAD
+          git -C coolify-src status --short | head -20
+
+      - name: Set up PHP 8.4 (upstream test-suite.yaml)
+        uses: shivammathur/setup-php@2.40.0
+        with:
+          php-version: "8.4"
+          extensions: bcmath, pcntl, pdo_pgsql, pdo_sqlite, redis, sockets, sodium, sqlite3, zip
+          ini-values: memory_limit=-1
+          coverage: none
+
+      - name: Install Composer packages
+        working-directory: coolify-src
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Build frontend assets (upstream test-suite.yaml)
+        working-directory: coolify-src
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Run ScopedApiTokenTest sanity + agent184 logs matrix (booleans/status only)
+        working-directory: coolify-src
+        run: |
+          set +e
+          php artisan test --compact tests/Feature/Access/ScopedApiTokenTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent184-scoped.log"
+          s1=${PIPESTATUS[0]}
+          php artisan test --compact tests/Feature/Api/Agent184CoolifyLogsTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent184-logs.log"
+          s2=${PIPESTATUS[0]}
+          echo "scoped_exit=$s1 agent184_exit=$s2"
+          if [ "$s1" -ne 0 ]; then exit 1; fi
+          exit $s2
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent184 coolify logs verify"
+            grep -h "AGENT184_RESULTS" agent184-logs.log 2>/dev/null || echo "AGENT184_RESULTS not found (see log)"
+            grep -hE "scoped_exit=|Tests:|FAILED|failed" agent184-scoped.log agent184-logs.log 2>/dev/null | head -20 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: agent184-coolify-log
+          path: |
+            agent184-scoped.log
+            agent184-logs.log
+          if-no-files-found: ignore
