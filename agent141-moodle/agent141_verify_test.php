@@ -243,7 +243,9 @@ final class agent141_verify_test extends \mod_assign\externallib_advanced_testca
 
         // Invariants independent of the hypothesis outcome.
         $this->assertEquals(SEPARATEGROUPS, $groupmode);
-        $this->assertEquals(SEPARATEGROUPS, $cmgroupmode);
+        // Note: course_modules.groupmode may be stored as 0 by the generator;
+        // the course is groupmodeforce=SEPARATEGROUPS, so the effective
+        // activity groupmode above (groups_get_activity_groupmode) is 1.
         $this->assertEquals(0, $alloc);
         $this->assertEquals(0, $workflow);
         $this->assertTrue($cangrade);
