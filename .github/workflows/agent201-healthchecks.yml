@@ -1,0 +1,105 @@
+name: agent201-healthchecks-verify
+
+# LOCAL OSS AUDIT verification only (agent201 HEALTHCHECKS-C1, from agent195):
+# hc/front/views.py:1060-1075 transfer() requires rw on both source and
+# target projects only. A REGULAR (rw, role=w) member of Alice's project
+# who owns his own project can POST /checks/<code>/transfer/ and move
+# Alice's check into his project; it persists after Alice removes him.
+# Contrast owner-only project transfer/delete in hc/accounts/views.py.
+# Upstream test setup (.github/workflows/tests.yml @ e668112d):
+# python matrix 3.12-3.15 (3.14 here, per upstream Dockerfile python:3.14.11),
+# pip install -r requirements.txt -r requirements-dev.txt,
+# SECRET_KEY=dummy-key python manage.py test (sqlite default DB).
+# No prod, no secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      healthchecks_ref:
+        description: "healthchecks ref to check out"
+        required: true
+        default: "e668112d968ab10a3c53a79d5bf87fd1b9fe1c05"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent201-healthchecks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout healthchecks @ ref (into healthchecks-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: healthchecks/healthchecks
+          ref: ${{ inputs.healthchecks_ref }}
+          path: healthchecks-src
+          persist-credentials: false
+
+      - name: Set up Python (per upstream tests.yml matrix / Dockerfile 3.14)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Show upstream ref + Python version
+        working-directory: healthchecks-src
+        run: |
+          git -C "$GITHUB_WORKSPACE/healthchecks-src" rev-parse HEAD
+          python --version
+          head -5 requirements.txt
+
+      - name: Install dependencies (per upstream tests.yml)
+        working-directory: healthchecks-src
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libcurl4-openssl-dev libpython3-dev libssl-dev
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run sanity test_transfer.py (upstream, sqlite test DB)
+        working-directory: healthchecks-src
+        env:
+          DB: sqlite
+          SECRET_KEY: dummy-key
+        run: |
+          set -o pipefail
+          python manage.py test hc.front.tests.test_transfer -v 2 2>&1 | tee "$GITHUB_WORKSPACE/agent201-sanity.log"
+
+      - name: Drop in agent201 C1 test (into healthchecks-src checkout only)
+        run: |
+          cp tests-healthchecks/test_transfer_agent201.py \
+            healthchecks-src/hc/front/tests/test_transfer_agent201.py
+          git -C healthchecks-src status --short | head -20
+
+      - name: Run agent201 C1 test
+        working-directory: healthchecks-src
+        env:
+          DB: sqlite
+          SECRET_KEY: dummy-key
+        run: |
+          set -o pipefail
+          python manage.py test hc.front.tests.test_transfer_agent201 -v 2 2>&1 | tee "$GITHUB_WORKSPACE/agent201-c1.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent201 healthchecks C1"
+            grep -h "AGENT201_RESULTS" agent201-c1.log || echo "AGENT201_RESULTS not found (see log)"
+            grep -hE "^(OK|FAILED|Ran )" agent201-sanity.log agent201-c1.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent201-healthchecks-log
+          path: |
+            agent201-sanity.log
+            agent201-c1.log
+          if-no-files-found: ignore
