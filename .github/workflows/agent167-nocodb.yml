@@ -32,14 +32,13 @@ jobs:
           grep -n "galleryViewGet\|galleryViewUpdate" packages/nocodb/src/controllers/galleries.controller.ts
           grep -n "resolveRequestTable" packages/nocodb/src/middlewares/extract-ids/extract-ids.middleware.ts | head
           node --version; pnpm --version
-      - name: Install filtered (sdk + nocodb only, upstream bootstrap subset)
+      - name: Install via upstream bootstrap (jest-unit-test.yml verbatim)
         working-directory: nocodb-src
         run: |
           export CI=true
           sed -i '/^use-node-version/d' .npmrc || true
-          pnpm --filter nocodb-sdk install --frozen-lockfile
-          pnpm --filter nocodb-sdk run build
-          pnpm --filter nocodb install --frozen-lockfile
+          pnpm bootstrap
+          cd packages/nocodb-sdk && pnpm run generate:sdk && pnpm run build:main
       - name: Start nocodb (rspack dev, sqlite default) + run C1 test
         run: |
           set -x
@@ -47,7 +46,8 @@ jobs:
           export PORT=8080 NODE_ENV=development NC_DISABLE_TELE=true CI=true
           nohup pnpm run watch:run > /tmp/nocodb-server.log 2>&1 &
           echo $! > /tmp/nocodb.pid
-          for i in $(seq 1 90); do
+          for i in $(seq 1 60); do
+            if ! kill -0 $(cat /tmp/nocodb.pid) 2>/dev/null; then echo "server_pid_dead=true try=$i"; break; fi
             code=$(curl -s -o /tmp/health.txt -w "%{http_code}" http://127.0.0.1:8080/api/v2/auth/user/me || true)
             echo "health_try=$i code=$code"
             if [ "$code" = "401" ] || [ "$code" = "200" ]; then echo "server_up=true"; break; fi
