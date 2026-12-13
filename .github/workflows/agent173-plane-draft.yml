@@ -1,7 +1,7 @@
-name: agent160-plane-top-verify
+name: agent173-plane-draft-verify
 
-# LOCAL OSS AUDIT verification only (agent154 §3 TOP): Plane project
-# advance-analytics chart fetches foreign cycle dates by workspace slug only.
+# LOCAL OSS AUDIT verification only (agent154 §4 secondary): Plane workspace
+# draft destroy lacks created_by filter siblings have; workspace ADMIN non-creator deletes another's draft.
 # Target makeplane/plane @ 9ce8ad23bab6f349b908e50f4334dbc6c87df9fd.
 # Upstream test setup: no pytest workflow upstream; docker-compose-test.yml uses
 # postgres:15.7-alpine + valkey + rabbitmq + minio, DJANGO_SETTINGS_MODULE=
@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: agent160-plane-${{ github.ref }}
+  group: agent173-plane-draft-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
         options: '--health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 8 --health-start-period 5s'
     env:
       DJANGO_SETTINGS_MODULE: plane.settings.test
-      SECRET_KEY: agent160-ci-only-not-a-real-secret-9f3a1c
+      SECRET_KEY: agent173-ci-only-not-a-real-secret-9f3a1c
       DATABASE_URL: postgresql://plane:plane@127.0.0.1:5432/plane
       POSTGRES_USER: plane
       POSTGRES_PASSWORD: plane
@@ -62,8 +62,8 @@ jobs:
       RABBITMQ_VHOST: "/"
       EMAIL_HOST: test-smtp.invalid
       USE_MINIO: "0"
-      AWS_ACCESS_KEY_ID: agent160-ci
-      AWS_SECRET_ACCESS_KEY: agent160-ci-secret
+      AWS_ACCESS_KEY_ID: agent173-ci
+      AWS_SECRET_ACCESS_KEY: agent173-ci-secret
       AWS_S3_BUCKET_NAME: uploads
       WEB_URL: http://127.0.0.1:8000
       DEBUG: "0"
@@ -78,10 +78,10 @@ jobs:
           path: plane-src
           persist-credentials: false
 
-      - name: Drop in agent160 test (into plane checkout only)
+      - name: Drop in agent173 test (into plane checkout only)
         run: |
-          cp tests-agent160-plane/test_agent160_plane_top.py \
-            plane-src/apps/api/plane/tests/contract/app/test_agent160_plane_top.py
+          cp tests-agent173-plane-draft/test_agent173_plane_draft.py \
+            plane-src/apps/api/plane/tests/contract/app/test_agent173_plane_draft.py
           git -C plane-src rev-parse HEAD
 
       - name: Set up uv + Python 3.12.12 (upstream)
@@ -96,29 +96,29 @@ jobs:
         working-directory: plane-src/apps/api
         run: uv sync --locked
 
-      - name: Run sanity existing analytics test + agent160 test
+      - name: Run sanity existing draft-owner-scope test + agent173 test
         working-directory: plane-src/apps/api
         run: |
           set -o pipefail
           mkdir -p plane/static-assets/collected-static
           uv run --no-sync pytest -v -s --tb=short -p no:cacheprovider \
-            plane/tests/contract/app/test_workspace_analytics_project_scope_app.py \
-            plane/tests/contract/app/test_agent160_plane_top.py \
-            2>&1 | tee "$GITHUB_WORKSPACE/agent160-pytest.log"
+            plane/tests/contract/app/test_draft_to_issue_owner_scope_app.py \
+            plane/tests/contract/app/test_agent173_plane_draft.py \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent173-pytest.log"
 
       - name: Job summary (booleans only)
         if: always()
         run: |
           {
-            echo "## agent160 plane TOP"
-            grep -h "AGENT160_RESULTS" agent160-pytest.log || echo "AGENT160_RESULTS not found (see log)"
-            grep -hE "[0-9]+ (passed|failed|error)" agent160-pytest.log | tail -1 || true
+            echo "## agent173 plane draft"
+            grep -h "AGENT173_RESULTS" agent173-pytest.log || echo "AGENT173_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent173-pytest.log | tail -1 || true
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload pytest log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: agent160-plane-log
-          path: agent160-pytest.log
+          name: agent173-plane-draft-log
+          path: agent173-pytest.log
           if-no-files-found: ignore
