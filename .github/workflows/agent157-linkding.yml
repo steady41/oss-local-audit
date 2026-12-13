@@ -1,0 +1,93 @@
+name: agent157-linkding-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent147 s7 plausible -> agent157 C1):
+# linkding bookmark_read public path drops enable_sharing gate.
+# access.py:19 requires shared+enable_public_sharing only, while lists
+# (queries.py:53-55) require enable_sharing too.
+# Mirrors upstream sissbruecker/linkding .github/workflows/main.yaml @33a9c58:
+# Python 3.15, uv sync (pyproject.toml/uv.lock; no requirements.txt at this
+# commit), pytest.ini DJANGO_SETTINGS_MODULE=bookmarks.settings.dev
+# (sqlite default DB in bookmarks/settings/base.py), mkdir data.
+# No prod instances, no submissions, no real secrets. Loopback Django tests only.
+on:
+  workflow_dispatch:
+    inputs:
+      linkding_ref:
+        description: "sissbruecker/linkding ref to check out"
+        required: true
+        default: "33a9c58f57225a81d820ebd47bae653264fcbc59"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent157-linkding-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout sissbruecker/linkding @ ${{ inputs.linkding_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: sissbruecker/linkding
+          ref: ${{ inputs.linkding_ref }}
+          path: linkding-src
+          persist-credentials: false
+
+      - name: Drop in agent157 C1 test (into linkding checkout only)
+        run: |
+          cp tests-agent157-linkding/test_agent157_c1.py \
+            linkding-src/bookmarks/tests/test_agent157_c1.py
+          git -C linkding-src rev-parse HEAD
+          cat linkding-src/pytest.ini
+
+      - name: Set up Python 3.15 (upstream main.yaml)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+
+      - name: Install uv (upstream)
+        uses: astral-sh/setup-uv@v6
+
+      - name: Setup Python environment (upstream uv sync; includes pytest+pytest-django)
+        working-directory: linkding-src
+        run: |
+          uv sync
+          mkdir -p data data/assets data/favicons data/previews
+          uv run python --version
+          uv run pip list 2>/dev/null | grep -i -E "^(Django|pytest|pytest-django) " || uv run python -c "import django, pytest; print(django.get_version(), pytest.__version__)"
+
+      - name: Run sanity (existing access/shared tests) + agent157 C1
+        working-directory: linkding-src
+        run: |
+          set -o pipefail
+          uv run pytest -v -s --tb=short -p no:cacheprovider \
+            bookmarks/tests/test_agent157_c1.py \
+            "bookmarks/tests/test_bookmark_details_modal.py::BookmarkDetailsModalTestCase::test_access_with_sharing" \
+            "bookmarks/tests/test_bookmark_asset_view.py::BookmarkAssetViewTestCase::test_view_access" \
+            "bookmarks/tests/test_bookmark_asset_view.py::BookmarkAssetViewTestCase::test_view_access_guest_user" \
+            "bookmarks/tests/test_bookmark_shared_view.py::BookmarkSharedViewTestCase::test_should_list_shared_bookmarks_from_all_users_that_have_sharing_enabled" \
+            "bookmarks/tests/test_bookmark_shared_view.py::BookmarkSharedViewTestCase::test_should_list_only_publicly_shared_bookmarks_without_login" \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent157-pytest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent157 linkding C1"
+            grep -h "AGENT157_RESULTS" agent157-pytest.log || echo "AGENT157_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent157-pytest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent157-linkding-log
+          path: agent157-pytest.log
+          if-no-files-found: ignore
