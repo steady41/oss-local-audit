@@ -11,15 +11,12 @@ jobs:
     timeout-minutes: 60
     services:
       mariadb:
-        image: mariadb:11.4
+        image: mariadb:10.11
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
           MYSQL_DATABASE: glpi
         ports:
           - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h localhost -u root"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       GLPI_TARGET_SHA: "324505b8d443912350150be796ff6df7cd05c986"
     steps:
@@ -59,6 +56,7 @@ jobs:
       - name: Install GLPI test DB (upstream test_install equivalent, --env=testing)
         working-directory: glpi
         run: |
+          php -r 'for($i=0;$i<60;$i++){ $c=@mysqli_connect("127.0.0.1","root","","glpi",3306); if($c){ echo "DB_READY\n"; break; } echo "wait db $i\n"; sleep(2); } if(!$c){ exit(1); }'
           php bin/console database:install --env=testing --ansi --no-interaction --force --reconfigure --db-name=glpi --db-host=127.0.0.1 --db-port=3306 --db-user=root --db-password="" 2>&1 | tee ../dbinstall.log
           php bin/console database:check_schema_integrity --env=testing --ansi --no-interaction 2>&1 | tee -a ../dbinstall.log || true
           ls -l tests/config/config_db.php tests/config/oauth.pem 2>&1 | head -n 20
