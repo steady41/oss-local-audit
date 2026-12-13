@@ -176,7 +176,14 @@ final class Agent138ChamiloTopVerifyTest extends AbstractApiTest
     private function doGet(User $user, string $uri): array
     {
         $response = $this->createClientWithCredentials($this->getUserTokenFromUser($user))->request('GET', $uri);
-        $body = $response->getContent();
+        $status = $response->getStatusCode();
+        try {
+            $body = $response->getContent();
+        } catch (\Throwable $e) {
+            // ApiPlatform test Response::getContent() throws on 4xx; body not needed for 403s.
+            $body = $e->getMessage();
+        }
+        fwrite(STDERR, \sprintf("AGENT138_STEP uri=%s status=%d body_snippet=%s\n", $uri, $status, substr(str_replace(["\n", "\r"], ' ', $body), 0, 300)));
         $decoded = json_decode($body, true);
         $marker = \is_array($decoded) && isset($decoded['min']) && (float) $decoded['min'] === (float) self::MARKER_MIN;
         if (!$marker && str_contains($body, '138.0')) {
