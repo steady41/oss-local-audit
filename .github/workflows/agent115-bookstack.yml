@@ -1,0 +1,113 @@
+name: agent115-bookstack-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent96 C1 / agent115): BookStackApp/BookStack
+# @ bb541b7 (v26.12-dev). Draft-page attachments/images key off created_by while
+# draft page visibility keys off owned_by; after an owner-only transfer the former
+# creator may retain attachment/image access. No prod instances, no submissions,
+# no real secrets in repo/logs; DB creds below are ephemeral in-runner dummy
+# values copied from the upstream test workflow (bookstack-test/bookstack-test).
+# Upstream setup mirrored from .forgejo/workflows/test-php.yml @ bb541b7:
+# PHP 8.3-8.6 matrix (we pin 8.4), extensions gd/mbstring/curl/xml/dom/mysql/ldap/gmp,
+# composer install, MariaDB service, migrate+DummyContentSeeder on the
+# mysql_testing connection via TEST_DATABASE_URL. Upstream has no .env.testing
+# file at this commit; phpunit.xml pins the testing env (APP_KEY, DB_CONNECTION).
+on:
+  workflow_dispatch:
+    inputs:
+      bookstack_ref:
+        description: "BookStack ref to check out"
+        required: true
+        default: "bb541b772bb873079c7fcd67ad96daa71812a1d0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent115-bookstack-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TEST_DATABASE_URL: "mysql://bookstack-test:bookstack-test@127.0.0.1:3306/bookstack-test"
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: bookstack-test
+          MARIADB_USER: bookstack-test
+          MARIADB_PASSWORD: bookstack-test
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd="mariadb-admin ping -h localhost -uroot -proot"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout BookStack @ ${{ inputs.bookstack_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: BookStackApp/BookStack
+          ref: ${{ inputs.bookstack_ref }}
+          path: bookstack-src
+          persist-credentials: false
+
+      - name: Drop in agent115 C1 test (into BookStack checkout only)
+        run: |
+          cp tests-agent115/Agent115BookstackC1Test.php \
+            bookstack-src/tests/Api/Agent115BookstackC1Test.php
+          git -C bookstack-src rev-parse HEAD
+
+      - name: Set up PHP 8.4 (upstream test-php extensions)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: gd, mbstring, curl, xml, dom, mysql, ldap, gmp, zip
+          coverage: none
+          ini-values: opcache.enable_cli=1, memory_limit=512M
+
+      - name: Install composer dependencies
+        working-directory: bookstack-src
+        run: composer install --prefer-dist --no-interaction
+
+      - name: Migrate and seed the test database (upstream)
+        working-directory: bookstack-src
+        run: |
+          php artisan migrate --force -n --database=mysql_testing
+          php artisan db:seed --force -n --class=DummyContentSeeder --database=mysql_testing
+
+      - name: Run upstream sanity tests + agent115 C1 matrix
+        working-directory: bookstack-src
+        env:
+          AGENT115_RESULTS_FILE: ${{ github.workspace }}/agent115-results.txt
+        run: |
+          set -o pipefail
+          php ./vendor/bin/phpunit --filter test_attachment_not_visible_on_other_users_draft tests/Api/AttachmentsApiTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent115-phpunit.log"
+          php ./vendor/bin/phpunit --filter test_attachment_actions_fail_for_other_users_page_drafts tests/Uploads/AttachmentTest.php 2>&1 | tee -a "$GITHUB_WORKSPACE/agent115-phpunit.log"
+          php ./vendor/bin/phpunit --filter test_read_data_endpoint_permission_controlled tests/Api/ImageGalleryApiTest.php 2>&1 | tee -a "$GITHUB_WORKSPACE/agent115-phpunit.log"
+          php ./vendor/bin/phpunit --filter test_update_endpoint_can_change_owner tests/Api/ContentPermissionsApiTest.php 2>&1 | tee -a "$GITHUB_WORKSPACE/agent115-phpunit.log"
+          php ./vendor/bin/phpunit tests/Api/Agent115BookstackC1Test.php 2>&1 | tee -a "$GITHUB_WORKSPACE/agent115-phpunit.log"
+
+      - name: Job summary (status codes only)
+        if: always()
+        run: |
+          {
+            echo "## agent115 bookstack C1"
+            cat agent115-results.txt 2>/dev/null || grep -h "AGENT115_RESULTS" agent115-phpunit.log || echo "AGENT115_RESULTS not found (see log)"
+            grep -hE "^(OK|FAILURES|ERRORS|Tests:)" agent115-phpunit.log | tail -5 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload phpunit log + results line
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent115-bookstack-log
+          path: |
+            agent115-phpunit.log
+            agent115-results.txt
+          if-no-files-found: ignore
