@@ -1,0 +1,16 @@
+{
+  "name": "agent197-documenso-c2c",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:sanity": "vitest run src/utils/recipient-queries.test.ts",
+    "test:c2c": "vitest run src/server-only/envelope/agent197-c2c.test.ts"
+  },
+  "dependencies": {
+    "ts-pattern": "^5.9.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "vitest": "^4.0.18"
+  }
+}
