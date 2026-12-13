@@ -8,6 +8,7 @@ permissions:
 env:
   dbtype: pgsql
   AGENT136_OUT: ${{ github.workspace }}/agent136-booleans.txt
+  AGENT141_OUT: ${{ github.workspace }}/agent141-booleans.txt
 jobs:
   agent136-moodle:
     runs-on: ubuntu-24.04
@@ -52,6 +53,8 @@ jobs:
         run: |
           cp agent136-moodle/agent136_verify_test.php moodle/public/mod/assign/tests/agent136_verify_test.php
           ls -l moodle/public/mod/assign/tests/agent136_verify_test.php
+          cp agent141-moodle/agent141_verify_test.php moodle/public/mod/assign/tests/agent141_verify_test.php
+          ls -l moodle/public/mod/assign/tests/agent141_verify_test.php
 
       - name: Composer install (moodle)
         working-directory: moodle
@@ -78,17 +81,26 @@ jobs:
           set -o pipefail
           vendor/bin/phpunit --filter 'agent136_verify_test' public/mod/assign/tests/agent136_verify_test.php 2>&1 | tee "$GITHUB_WORKSPACE/agent136-phpunit.log" | tail -n 60
 
+      - name: Agent141 hypothesis B test
+        working-directory: moodle
+        run: |
+          set -o pipefail
+          vendor/bin/phpunit --filter 'agent141_verify_test' public/mod/assign/tests/agent141_verify_test.php 2>&1 | tee "$GITHUB_WORKSPACE/agent141-phpunit.log" | tail -n 80
+
       - name: Booleans (only)
         if: always()
         run: |
           cat "$AGENT136_OUT" 2>/dev/null || echo "AGENT136 booleans file missing"
+          cat "$AGENT141_OUT" 2>/dev/null || echo "AGENT141 booleans file missing"
 
       - name: Upload booleans + phpunit log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: agent136-moodle-output
+          name: agent141-moodle-output
           path: |
+            agent141-booleans.txt
+            agent141-phpunit.log
             agent136-booleans.txt
             agent136-phpunit.log
           if-no-files-found: ignore
