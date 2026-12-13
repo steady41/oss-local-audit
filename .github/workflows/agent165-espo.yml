@@ -1,0 +1,83 @@
+name: agent165-espo-oauth-verify
+
+# Agent165 (agent156 C9 TOP): OAuth ConnectionService connect/disconnect
+# has no ownership/admin check. Unit-only: real ConnectionService +
+# TokenSetter + EntityProvider + Api classes, mocked EM/User(attacker
+# non-admin)/GenericProvider/Crypt/Session. No DB, no network, fake tokens.
+# Mirrors upstream espocrm/espocrm .github/workflows/test.yml @8603fc7
+# (setup-php 8.4, composer install, vendor/bin/phpunit).
+on:
+  workflow_dispatch:
+    inputs:
+      espocrm_ref:
+        description: "espocrm/espocrm ref to check out"
+        required: true
+        default: "8603fc7ce4261bb1a7155eded09dd585b332de35"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent165-espo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  oauth-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout espocrm/espocrm @ target
+        uses: actions/checkout@v4
+        with:
+          repository: espocrm/espocrm
+          ref: ${{ inputs.espocrm_ref }}
+          path: espocrm-src
+          persist-credentials: false
+
+      - name: Drop in agent165 test (into espocrm checkout only)
+        run: |
+          mkdir -p espocrm-src/tests/unit/Espo/Tools/OAuth
+          cp tests-agent165-espo/ConnectionServiceAgent165Test.php \
+            espocrm-src/tests/unit/Espo/Tools/OAuth/ConnectionServiceAgent165Test.php
+          git -C espocrm-src rev-parse HEAD
+          grep -n "function connect\|function disconnect\|function getAuthorizationData" \
+            espocrm-src/application/Espo/Tools/OAuth/ConnectionService.php
+
+      - name: Setup PHP 8.4 (upstream test.yml)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          tools: composer:v2
+          ini-values: memory_limit=1024M
+
+      - name: Composer install (upstream)
+        working-directory: espocrm-src
+        run: composer install --no-interaction --prefer-dist 2>&1 | tail -5
+
+      - name: Sanity (nearest existing Tools test) + agent165 OAuth test
+        working-directory: espocrm-src
+        run: |
+          set -o pipefail
+          vendor/bin/phpunit --debug --testsuite unit \
+            tests/unit/Espo/Tools/Export/ParamsTest.php \
+            tests/unit/Espo/Tools/OAuth/ConnectionServiceAgent165Test.php \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent165-phpunit.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent165 espo oauth"
+            grep -h "AGENT165_RESULTS" agent165-phpunit.log || echo "AGENT165_RESULTS not found (see log)"
+            grep -hE "^(OK|FAILURES|ERRORS|Tests:)" agent165-phpunit.log | tail -3 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload phpunit log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent165-espo-log
+          path: agent165-phpunit.log
+          if-no-files-found: ignore
