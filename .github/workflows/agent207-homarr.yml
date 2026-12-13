@@ -1,0 +1,69 @@
+name: agent207-homarr-c2-verify
+# Local OSS audit CI only (agent198 C2): GET/HEAD /api/user-medias/[id] no auth check,
+# fetch by cuid2 id only, vs creator-scoped media tRPC. homarr @ c29cdaa.
+# Plan (A): handler-level vitest like upstream route.spec.ts (mocked db) + media tRPC control
+# with real in-memory test DB (createDb). No full Next server (boundary stated in notes).
+# No prod/secrets; in-memory DB only; booleans only in summary.
+on:
+  workflow_dispatch:
+    inputs:
+      homarr_ref:
+        description: "homarr ref"
+        required: true
+        default: "c29cdaa617187c744a7ceb26ac2ff0ca71990c52"
+permissions:
+  contents: read
+concurrency:
+  group: agent207-homarr-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout homarr
+        uses: actions/checkout@v4
+        with:
+          repository: homarr-labs/homarr
+          ref: ${{ inputs.homarr_ref }}
+          path: homarr-src
+          persist-credentials: false
+      - name: Drop in agent207 specs (into homarr checkout only)
+        run: |
+          cp tests-agent207-homarr/agent207-route.spec.ts "homarr-src/apps/nextjs/src/app/api/user-medias/[id]/agent207-route.spec.ts"
+          cp tests-agent207-homarr/agent207-media-control.spec.ts homarr-src/packages/api/src/router/test/agent207-media-control.spec.ts
+          git -C homarr-src rev-parse HEAD
+      - name: Set up Node (homarr .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: homarr-src/.nvmrc
+      - name: Set up Bun (packageManager pin)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install deps (frozen)
+        working-directory: homarr-src
+        run: |
+          bun --version; node --version
+          bun install --frozen-lockfile
+      - name: Run agent207 specs + upstream sanity route/media specs
+        working-directory: homarr-src
+        run: |
+          set -o pipefail
+          NODE_ENV=development CI=true bun x vitest run "apps/nextjs/src/app/api/user-medias/[id]/agent207-route.spec.ts" "apps/nextjs/src/app/api/user-medias/[id]/route.spec.ts" packages/api/src/router/test/agent207-media-control.spec.ts packages/api/src/router/test/media.spec.ts 2>&1 | tee "$GITHUB_WORKSPACE/agent207-vitest.log"
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent207 homarr C2"
+            grep -h "AGENT207_" agent207-vitest.log 2>/dev/null || echo "AGENT207_RESULTS_MISSING"
+            grep -hE "Test Files|Tests " agent207-vitest.log 2>/dev/null | tail -2 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent207-homarr-log
+          path: agent207-vitest.log
+          if-no-files-found: ignore
