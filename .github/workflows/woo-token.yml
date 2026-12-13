@@ -1,0 +1,195 @@
+name: woo-token-ir
+# IR-WOO-TOKEN-CI: guest Cart-Token swap/forgery checks on a throwaway
+# WP + MySQL + WooCommerce 11.3.2 install created inside this runner only
+# (setup pattern reused from GA3 woo-local; GA3 files untouched).
+# No production access, no real data. All DB/admin credentials below are
+# ephemeral CI-only dummies for the disposable install (env-only; the probe
+# never sees them). Results artifact is redacted: status/item_count only,
+# plus bind sha256[:8] and token lengths -- never raw tokens/user_ids.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  woo-token:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: wp
+          MYSQL_USER: wp
+          MYSQL_PASSWORD: wp-ci-dummy
+          MYSQL_ROOT_PASSWORD: root-ci-dummy
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -proot-ci-dummy"
+          --health-interval=5s --health-timeout=3s --health-retries=20
+    env:
+      WOO_TOKEN_OUT: ${{ github.workspace }}/tests-woo-token-out
+      WOO_TOKEN_ADMIN_PASS: ci-admin-pass-ir
+      WOO_TOKEN_BASE: http://127.0.0.1:8791
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_NAME: wp
+      DB_USER: wp
+      DB_PASS: wp-ci-dummy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup WP+Woo 11.3.2, create free product, run Cart-Token probe
+        run: |
+          set -uo pipefail
+          OUT="${WOO_TOKEN_OUT:-$PWD/tests-woo-token-out}"
+          WP_DIR="${RUNNER_TEMP:-$PWD/wp-test}/wp-woo-token"
+          BASE="${WOO_TOKEN_BASE:-http://127.0.0.1:8791}"
+          ADMIN_PASS="${WOO_TOKEN_ADMIN_PASS:-ci-admin-pass-ir}"
+          WOO_ZIP="https://downloads.wordpress.org/plugin/woocommerce.11.3.2.zip"
+          WP_VERSION="${WOO_TOKEN_WP_VERSION:-7.2}"
+          mkdir -p "$OUT" "$OUT/bin"
+          : > "$OUT/summary.txt"; : > "$OUT/setup.log"
+          SERVER_PID=""
+          cleanup() {
+            if [ -n "${SERVER_PID:-}" ]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          wpcli() { wp --path="$WP_DIR" --allow-root "$@"; }
+          note() { printf '%s\n' "$1" | tee -a "$OUT/summary.txt"; }
+          must() { local label="$1"; shift; "$@" >>"$OUT/setup.log" 2>&1 || { note "FAIL $label"; tail -c 2000 "$OUT/setup.log"; exit 1; }; }
+          note "IR WooCommerce Cart-Token CI checks (throwaway runner instance only)"
+          note "php=$(php -v 2>/dev/null | head -1)"
+          need_apt=0
+          for ext in mysqli curl mbstring xml zip; do
+            php -m 2>/dev/null | grep -qi "^$ext$" || need_apt=1
+          done
+          if [ "$need_apt" = 1 ] && command -v apt-get >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq php-mysql php-curl php-mbstring php-xml php-zip unzip >/dev/null 2>&1 \
+              && note "installed missing php extensions via apt" || note "WARN apt php extension install attempted"
+          fi
+          export PATH="$OUT/bin:$PATH"
+          if ! command -v wp >/dev/null 2>&1; then
+            curl -fsSL -o "$OUT/bin/wp" https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar \
+              && chmod +x "$OUT/bin/wp"
+          fi
+          note "wp_cli=$(wp --version 2>/dev/null | head -1)"
+          if [ ! -f "$WP_DIR/wp-config.php" ]; then
+            must "wp core download $WP_VERSION" wp core download --path="$WP_DIR" --version="$WP_VERSION" --force
+            must "wp config create" wpcli config create --dbname="$DB_NAME" --dbuser="$DB_USER" --dbpass="$DB_PASS" \
+              --dbhost="$DB_HOST:$DB_PORT" --locale=en_US --extra-php='define("DISABLE_WP_CRON", true);'
+          fi
+          db_ok=0
+          for i in $(seq 1 30); do
+            if php -r '$c=@mysqli_connect(getenv("DB_HOST"),getenv("DB_USER"),getenv("DB_PASS"),getenv("DB_NAME"),(int)getenv("DB_PORT")); exit($c?0:1);' 2>/dev/null; then db_ok=1; break; fi
+            sleep 2
+          done
+          [ "$db_ok" = 1 ] || { note "FAIL mysql not reachable at $DB_HOST:$DB_PORT"; exit 1; }
+          note "mysql reachable"
+          if ! wpcli core is-installed >/dev/null 2>&1; then
+            must "wp core install" wpcli core install --url="$BASE" --title="IR Woo Token" --admin_user=admin \
+              --admin_password="$ADMIN_PASS" --admin_email=admin@example.com
+          fi
+          note "wp_version=$(wpcli core version 2>/dev/null)"
+          if ! wpcli plugin is-installed woocommerce >/dev/null 2>&1; then
+            must "wp plugin install woocommerce 11.3.2" wpcli plugin install "$WOO_ZIP" --activate
+          else
+            wpcli plugin activate woocommerce >/dev/null 2>&1 || true
+          fi
+          note "woo_version=$(wpcli eval 'echo defined("WC_VERSION") ? WC_VERSION : (WC()->version ?? "");' 2>/dev/null | tail -1)"
+          wpcli option update woocommerce_calc_taxes no >/dev/null 2>&1 || true
+          wpcli option update woocommerce_currency USD >/dev/null 2>&1 || true
+          wpcli option update permalink_structure '' >/dev/null 2>&1 || true
+          wpcli rewrite structure '' >/dev/null 2>&1 || true
+          cat > "${RUNNER_TEMP:-$OUT}/create-free-product.php" <<'PHP'
+          <?php
+          $marker = 'ZZ49-CARTTOKEN-FREE';
+          $existing = get_posts(array('post_type' => 'product', 'title' => $marker, 'posts_per_page' => 1));
+          if ($existing) { echo $existing[0]->ID; return; }
+          $p = new WC_Product_Simple();
+          $p->set_name($marker);
+          $p->set_status('publish');
+          $p->set_catalog_visibility('visible');
+          $p->set_regular_price('0');
+          $p->set_price('0');
+          $p->set_manage_stock(false);
+          $id = $p->save();
+          echo $id;
+          PHP
+          PRODUCT_ID="$(wpcli eval-file "${RUNNER_TEMP:-$OUT}/create-free-product.php" 2>/dev/null | grep -o -E '^[0-9]+$' | tail -1)"
+          note "product_id=$PRODUCT_ID"
+          [ -n "$PRODUCT_ID" ] || { note "FAIL no free product created via wp-cli"; exit 1; }
+          note "starting php -S $BASE (loopback, runner only)"
+          php -S 127.0.0.1:8791 -t "$WP_DIR" >"$OUT/php-server.log" 2>&1 &
+          SERVER_PID=$!
+          code=000
+          for i in $(seq 1 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/" 2>/dev/null || echo 000)"
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          note "home_status=$code"
+          [ "$code" = "200" ] || { note "FAIL loopback server did not come up"; tail -c 1500 "$OUT/php-server.log"; exit 1; }
+          python3 tests-woo-token/probe.py "$PRODUCT_ID" "$OUT/results.json" "$BASE" > "$OUT/probe.log" 2>&1
+          PROBE_EXIT=$?
+          note "probe_exit=$PROBE_EXIT"
+          python3 - "$OUT/results.json" "$OUT/summary.txt" <<'PY'
+          import json, os, sys
+          results_path, summary_path = sys.argv[1], sys.argv[2]
+          lines = []
+          ok = True
+          if not os.path.exists(results_path):
+              lines.append("FAIL results.json missing (probe error above)")
+              open(summary_path, "a").write("\n".join(lines) + "\n")
+              print("\n".join(lines))
+              sys.exit(1)
+          d = json.load(open(results_path))
+          by = {r["case"]: r for r in d.get("results", [])}
+          A, B = d.get("A_bind_sha8"), d.get("B_bind_sha8")
+          for r in d.get("results", []):
+              lines.append("{case} status={status} item_count={item_count} bind_sha8={bind_sha8} minted_len={minted_len} presented_len={presented_len}".format(**r))
+          def chk(label, cond):
+              global ok
+              lines.append(("PASS " if cond else "FAIL ") + label)
+              if not cond:
+                  ok = False
+          def get(prefix):
+              for k, v in by.items():
+                  if k.startswith(prefix):
+                      return v
+              return {}
+          if not (A and B and A != B):
+              chk("A/B binds distinct and present", False)
+          else:
+              chk("A/B binds distinct and present", True)
+          chk("A mint count0 bind=A", get("0-A mint").get("item_count") == 0 and get("0-A mint").get("bind_sha8") == A)
+          chk("B mint count0 bind=B", get("B mint").get("item_count") == 0 and get("B mint").get("bind_sha8") == B)
+          chk("A add-item count1 bind=A", get("A add-item").get("item_count") == 1 and get("A add-item").get("bind_sha8") == A)
+          chk("A control count1 bind=A", get("A control").get("item_count") == 1 and get("A control").get("bind_sha8") == A)
+          chk("swap fresh presents TA count1 bind=A (bearer by design)", get("4-swap").get("item_count") == 1 and get("4-swap").get("bind_sha8") == A)
+          for prefix, label in [("5a-forged", "5a forged user_id count0 bind neither A nor B, new token minted"),
+                                ("5b-alg-none", "5b alg=none count0 bind neither A nor B, new token minted"),
+                                ("5c-expired", "5c expired count0 bind neither A nor B, new token minted")]:
+              f = get(prefix)
+              chk(label, f.get("item_count") == 0 and f.get("bind_sha8") not in (A, B, None) and bool(f.get("minted_len")))
+          chk("replay TA after forged count1 bind=A", get("replay").get("item_count") == 1 and get("replay").get("bind_sha8") == A)
+          lines.append("VERDICT " + ("PASS: bearer swap loads A cart; forged variants degrade to fresh empty session (differing bind); replay intact." if ok else "FAIL: see FAIL lines above."))
+          open(summary_path, "a").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          sys.exit(0 if ok else 1)
+          PY
+          CHECK_EXIT=$?
+          if [ "$PROBE_EXIT" != 0 ] || [ "$CHECK_EXIT" != 0 ]; then
+            note "FAIL probe_exit=$PROBE_EXIT check_exit=$CHECK_EXIT"
+            tail -c 2000 "$OUT/probe.log" 2>/dev/null || true
+            exit 1
+          fi
+          note "VERDICT IR-WOO-TOKEN-CI PASS (see checker PASS lines)"
+      - name: Upload redacted results artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: woo-token-ir-output
+          path: |
+            tests-woo-token-out/results.json
+            tests-woo-token-out/summary.txt
+          if-no-files-found: warn
