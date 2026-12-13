@@ -71,12 +71,13 @@ jobs:
           git -C outline-src rev-parse HEAD
           git -C outline-src status --short | head -n 20
 
-      - name: Set up Node 24 + Corepack Yarn (upstream .github/actions/install)
+      - name: Enable Corepack before setup-node cache (upstream order)
+        run: corepack enable
+
+      - name: Set up Node 24 (no yarn cache; cache probe fails before Corepack in subdir)
         uses: actions/setup-node@v5
         with:
           node-version: "24"
-          cache: "yarn"
-          cache-dependency-path: outline-src/yarn.lock
 
       - name: Install dependencies (yarn install --immutable)
         working-directory: outline-src
@@ -93,10 +94,10 @@ jobs:
         working-directory: outline-src
         run: |
           set -o pipefail
-          TZ=UTC yarn vitest run --project server \
+          yarn test:server \
             server/routes/api/attachments/attachments.test.ts \
             server/routes/api/attachments/attachments-redirect-c1.test.ts \
-            --reporter=verbose 2>&1 | tee ../agent101-test.log
+            --maxWorkers=2 --reporter=verbose 2>&1 | tee ../agent101-test.log
           echo "--- AGENT101 lines ---"
           grep -a "AGENT101|" ../agent101-test.log || true
           grep -aE "Test Files|Tests " ../agent101-test.log | tail -n 5 || true
