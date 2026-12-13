@@ -1,0 +1,137 @@
+name: immich-c1-verify (agent93)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: ghcr.io/immich-app/base-server-dev:202612070947@sha256:1b2038a667a298c943d8d9b9966029a73319a3b6b08b808edf5573b0b5e04a34
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout immich @4ffb74c
+        uses: actions/checkout@v4
+        with:
+          repository: immich-app/immich
+          ref: 4ffb74c5d41d7fa1929941229b255db7dee31960
+          path: immich
+          persist-credentials: false
+      - name: Trust workspace
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/immich" || true
+      - name: Setup Mise
+        uses: immich-app/devtools/actions/use-mise@e92a4508ccceb1df90266909c3d6a11346af1ca3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Drop in agent93 spec (into immich checkout only)
+        run: |
+          cat > immich/server/src/services/agent93-c1-verify.spec.ts <<'AGENT93EOF'
+          import { UnauthorizedException } from '@nestjs/common';
+          import { Permission } from 'src/enum.js';
+          import { AuthService } from 'src/services/auth.service.js';
+          import { SharedLinkService } from 'src/services/shared-link.service.js';
+          import { UserFactory } from 'test/factories/user.factory.js';
+          import { authStub } from 'test/fixtures/auth.stub.js';
+          import { sharedLinkStub } from 'test/fixtures/shared-link.stub.js';
+          import { newTestService } from 'test/utils.js';
+
+          const MARKER = 'ZZMARKER-93';
+
+          describe('agent93 C1 verify', () => {
+            it('KEY: authenticate resolves for password link on data route with NO cookie/token', async () => {
+              const { sut, mocks } = newTestService(AuthService);
+              const user = UserFactory.create();
+              const sharedLink = { ...sharedLinkStub.valid, password: MARKER, expiresAt: null, user } as any;
+              mocks.sharedLink.getByKey.mockResolvedValue(sharedLink);
+              const result = await sut.authenticate({
+                headers: { 'x-immich-share-key': 'agent93-key' },
+                queryParams: {},
+                metadata: {
+                  adminRoute: false,
+                  sharedLinkRoute: true,
+                  uri: 'api/assets/agent93-data-route',
+                  permission: Permission.AssetView,
+                },
+              });
+              console.log(
+                `AGENT93-C1-KEY-RESOLVED password=${MARKER} noCookie=1 sharedLinkPasswordIsMarker=${result.sharedLink?.password === MARKER} userMatches=${result.user.id === user.id}`,
+              );
+              expect(result.sharedLink?.password).toBe(MARKER);
+              expect(result.user.id).toBe(user.id);
+            });
+
+            it('SLUG: authenticate resolves for password link on data route with NO cookie/token', async () => {
+              const { sut, mocks } = newTestService(AuthService);
+              const user = UserFactory.create();
+              const sharedLink = { ...sharedLinkStub.valid, password: MARKER, expiresAt: null, slug: 'agent93-slug', user } as any;
+              mocks.sharedLink.getBySlug.mockResolvedValue(sharedLink);
+              const result = await sut.authenticate({
+                headers: { 'x-immich-share-slug': 'agent93-slug' },
+                queryParams: {},
+                metadata: {
+                  adminRoute: false,
+                  sharedLinkRoute: true,
+                  uri: 'api/assets/agent93-data-route',
+                  permission: Permission.AssetView,
+                },
+              });
+              console.log(
+                `AGENT93-C1-SLUG-RESOLVED password=${MARKER} noCookie=1 sharedLinkPasswordIsMarker=${result.sharedLink?.password === MARKER} userMatches=${result.user.id === user.id}`,
+              );
+              expect(result.sharedLink?.password).toBe(MARKER);
+              expect(result.user.id).toBe(user.id);
+            });
+
+            it('CONTROL getMine: rejects Unauthorized when password set and no auth token', async () => {
+              const { sut, mocks } = newTestService(SharedLinkService);
+              mocks.sharedLink.get.mockResolvedValue({ ...sharedLinkStub.passwordRequired, password: MARKER } as any);
+              await expect(sut.getMine(authStub.adminSharedLink as any, [])).rejects.toBeInstanceOf(
+                UnauthorizedException,
+              );
+              console.log('AGENT93-C1-CONTROL-GETMINE-REJECTED UnauthorizedException');
+            });
+
+            it('CONTROL expired: authenticate still rejects expired link', async () => {
+              const { sut, mocks } = newTestService(AuthService);
+              mocks.sharedLink.getByKey.mockResolvedValue(sharedLinkStub.expired as any);
+              await expect(
+                sut.authenticate({
+                  headers: { 'x-immich-share-key': 'agent93-key' },
+                  queryParams: {},
+                  metadata: { adminRoute: false, sharedLinkRoute: true, uri: 'api/assets/agent93-data-route' },
+                }),
+              ).rejects.toBeInstanceOf(UnauthorizedException);
+              console.log('AGENT93-C1-CONTROL-EXPIRED-REJECTED UnauthorizedException');
+            });
+          });
+          AGENT93EOF
+          wc -c immich/server/src/services/agent93-c1-verify.spec.ts
+      - name: Install and build workspace prerequisites (upstream //server:ci-unit steps)
+        working-directory: immich
+        run: |
+          set -o pipefail
+          mise run //server:install
+          mise run //:plugins
+          mise run //native:node:build
+      - name: Run only agent93 spec
+        working-directory: immich
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/outputs"
+          set -o pipefail
+          mise run //server:test --run src/services/agent93-c1-verify.spec.ts 2>&1 | tee "$GITHUB_WORKSPACE/outputs/agent93-vitest.log"
+      - name: Extract compact verdict lines
+        if: always()
+        run: |
+          mkdir -p outputs
+          { grep -E "AGENT93-C1|agent93-c1-verify|Test Files|Tests |PASS|FAIL" outputs/agent93-vitest.log 2>/dev/null || echo "no-vitest-log"; } | head -c 4000 > outputs/agent93-verdict.txt || true
+          cat outputs/agent93-verdict.txt || true
+      - name: Upload compact log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent93-immich-c1
+          path: outputs/
+          if-no-files-found: warn
