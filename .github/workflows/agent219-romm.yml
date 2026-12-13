@@ -1,0 +1,183 @@
+name: agent219-romm-c2-verify
+
+# LOCAL OSS AUDIT verification only (agent219 ROMM-C2, from agent214 section C2):
+# rom sub-file DELETEs (manual.py DELETE /{id}/manuals/files/{file_id} etc.)
+# check only ROMS_WRITE + visibility, missing assert_can(ROMS, DELETE)
+# present on game-file delete (files.py) and whole-rom delete. A user with
+# roms.write but roms.delete revoked (custom group) may delete manual files.
+# LOW impact, narrowed-grant caveat explicit: default editor already holds
+# roms.delete; category guards bound impact to non-GAME sub-files.
+# Follows upstream rommapp/romm@d1a0eaa CI (.github/workflows/pytest.yml,
+# mariadb leg + valkey service, setup-backend: libmariadb apt packages,
+# astral-sh/setup-uv, uv python install, uv sync --locked --extra test).
+# Test DB init is upstream tests/conftest.py setup_database (alembic
+# upgrade head, per-worker template DB). Node/rom_patcher steps from
+# upstream are omitted: only permission/manual/file tests run, none use it.
+# Prints booleans only (AGENT219_RESULTS line).
+on:
+  workflow_dispatch:
+    inputs:
+      romm_ref:
+        description: "RomM ref to check out"
+        required: true
+        default: "d1a0eaa7cbf005817d93e79b76d588963bb9da51"
+  push:
+    branches: [agent219-romm]
+    paths:
+      - .github/workflows/agent219-romm.yml
+      - tests-romm-c2/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent219-romm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ROMM_REF: ${{ inputs.romm_ref || 'd1a0eaa7cbf005817d93e79b76d588963bb9da51' }}
+
+jobs:
+  c2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:13.1.2
+        ports:
+          - 3306
+        env:
+          MYSQL_USER: romm_test
+          MYSQL_PASSWORD: passwd
+          MYSQL_DATABASE: romm_test
+          MYSQL_ROOT_PASSWORD: passwd
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=2s --health-retries=3 --health-start-period=30s
+      valkey:
+        image: valkey/valkey:9.0.8
+        ports:
+          - 6379
+        options: >-
+          --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=2s --health-retries=3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout rommapp/romm @ ref (into romm-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: rommapp/romm
+          ref: ${{ env.ROMM_REF }}
+          path: romm-src
+          persist-credentials: false
+
+      - name: Record upstream ref + delete-grant shape (static, labelled)
+        working-directory: romm-src
+        run: |
+          set -e
+          git rev-parse HEAD | tee "$GITHUB_WORKSPACE/agent219-ref.log"
+          echo "files.py assert_can DELETE:" >> "$GITHUB_WORKSPACE/agent219-ref.log"
+          grep -n "assert_can" backend/endpoints/roms/files.py >> "$GITHUB_WORKSPACE/agent219-ref.log" || true
+          echo "manual.py assert_can refs:" >> "$GITHUB_WORKSPACE/agent219-ref.log"
+          grep -n "assert_can" backend/endpoints/roms/manual.py >> "$GITHUB_WORKSPACE/agent219-ref.log" || true
+          grep -n "routed\|@protected_route" backend/endpoints/roms/manual.py | head -n 20 >> "$GITHUB_WORKSPACE/agent219-ref.log" || true
+
+      - name: Install MariaDB connector apt packages (upstream setup-backend)
+        run: |
+          set -e
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y libmariadb3 libmariadb-dev 7zip mariadb-client
+
+      - name: Install uv (upstream setup-backend)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install Python (upstream .python-version via uv)
+        working-directory: romm-src
+        run: |
+          set -e
+          uv python install
+          uv python list --only-installed || true
+
+      - name: Install backend dependencies (uv sync --locked --extra test)
+        working-directory: romm-src
+        run: |
+          set -e
+          uv sync --locked --extra test
+
+      - name: Initiate MariaDB database (upstream pytest.yml mariadb leg)
+        env:
+          MARIADB_PORT: ${{ job.services.mariadb.ports['3306'] }}
+        run: |
+          set -e
+          mariadb --host 127.0.0.1 --port "$MARIADB_PORT" -uroot -ppasswd -e "GRANT ALL PRIVILEGES ON \`romm\_test%\`.* TO 'romm_test'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
+
+      - name: Place agent219 test into upstream tree
+        run: |
+          set -e
+          cp tests-romm-c2/test_agent219_romm_c2.py romm-src/backend/tests/endpoints/roms/test_agent219_romm_c2.py
+          ls -l romm-src/backend/tests/endpoints/roms/test_agent219_romm_c2.py
+
+      - name: Sanity - test_permissions_visibility (upstream file)
+        working-directory: romm-src/backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: ${{ job.services.mariadb.ports['3306'] }}
+          ROMM_DB_DRIVER: mariadb
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: ${{ job.services.valkey.ports['6379'] }}
+          HYPOTHESIS_PROFILE: ci
+        run: |
+          set -o pipefail
+          uv run pytest tests/endpoints/test_permissions_visibility.py -q 2>&1 | tee "$GITHUB_WORKSPACE/agent219-sanity-permissions.log"
+
+      - name: Sanity - existing delete-grant tests (test_files + test_manual)
+        working-directory: romm-src/backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: ${{ job.services.mariadb.ports['3306'] }}
+          ROMM_DB_DRIVER: mariadb
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: ${{ job.services.valkey.ports['6379'] }}
+          HYPOTHESIS_PROFILE: ci
+        run: |
+          set -o pipefail
+          uv run pytest \
+            "tests/endpoints/roms/test_files.py::test_delete_rom_file_forbidden_without_delete_grant" \
+            "tests/endpoints/roms/test_files.py::test_delete_rom_file_allowed_for_editor" \
+            "tests/endpoints/roms/test_files.py::test_delete_rom_file_forbidden_viewer" \
+            "tests/endpoints/roms/test_manual.py::test_delete_manual_file_success" \
+            "tests/endpoints/roms/test_manual.py::test_delete_manual_file_forbidden_viewer" \
+            -q 2>&1 | tee "$GITHUB_WORKSPACE/agent219-sanity-delete.log"
+
+      - name: Run agent219 C2 test (booleans only in AGENT219_RESULTS)
+        working-directory: romm-src/backend
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: ${{ job.services.mariadb.ports['3306'] }}
+          ROMM_DB_DRIVER: mariadb
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: ${{ job.services.valkey.ports['6379'] }}
+          HYPOTHESIS_PROFILE: ci
+        run: |
+          set -o pipefail
+          uv run pytest tests/endpoints/roms/test_agent219_romm_c2.py -s -vv 2>&1 | tee "$GITHUB_WORKSPACE/agent219-c2.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent219 romm C2"
+            grep -h "AGENT219_RESULTS" agent219-c2.log || echo "AGENT219_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent219-sanity-permissions.log agent219-sanity-delete.log agent219-c2.log || true
+            grep -h "HEAD\|assert_can" agent219-ref.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs + ref record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent219-romm-log
+          path: |
+            agent219-ref.log
+            agent219-sanity-permissions.log
+            agent219-sanity-delete.log
+            agent219-c2.log
+          if-no-files-found: ignore
