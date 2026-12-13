@@ -1,1 +1,108 @@
-# agent138 placeholder
+name: agent138-chamilo
+
+on:
+  push:
+    branches: [agent138-chamilo]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Agent138 Chamilo TOP verify
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_HOST: '127.0.0.1'
+      DATABASE_PORT: '3306'
+      DATABASE_NAME: 'chamilo_test'
+      DATABASE_USER: 'root'
+      DATABASE_PASSWORD: 'root'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout audit repo
+        uses: actions/checkout@v7
+        with:
+          path: audit
+
+      - name: Checkout chamilo-lms at target commit
+        uses: actions/checkout@v7
+        with:
+          repository: chamilo/chamilo-lms
+          ref: 95c0bc3c57ac249d39f558dfafca7e10b6d46535
+          path: chamilo
+
+      - name: Install test into chamilo checkout
+        run: |
+          cp audit/harnesses/agent138-chamilo/Agent138ChamiloTopVerifyTest.php chamilo/tests/CoreBundle/Api/
+          ls -l chamilo/tests/CoreBundle/Api/Agent138ChamiloTopVerifyTest.php
+          php -v || true
+
+      - name: Install poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, xml, ctype, iconv, intl, pdo, pdo_mysql, dom, gd, json, soap, zip, bcmath
+          ini-values: post_max_size=256M, max_execution_time=600, memory_limit=4096M, date.timezone=Europe/Paris
+          coverage: pcov
+
+      - name: Composer install
+        working-directory: chamilo
+        run: composer install --no-progress
+
+      - name: Install assets
+        working-directory: chamilo
+        run: php bin/console assets:install
+
+      - name: Install JS deps and dev build
+        working-directory: chamilo
+        run: |
+          sudo corepack enable
+          yarn install
+          yarn run encore dev
+
+      - name: Setup test database
+        working-directory: chamilo
+        run: |
+          php bin/console --env=test cache:clear
+          php bin/console --env=test doctrine:database:create
+          php bin/console --env=test doctrine:schema:create
+          php bin/console --env=test doctrine:fixtures:load --no-interaction
+
+      - name: Sanity existing UserTrackingMetricApiSecurityTest
+        working-directory: chamilo
+        run: |
+          set -o pipefail
+          php bin/phpunit tests/CoreBundle/Api/UserTrackingMetricApiSecurityTest.php --testdox 2>&1 | tee /tmp/agent138-sanity.log
+
+      - name: Run Agent138 TOP verify test
+        working-directory: chamilo
+        run: |
+          set -o pipefail
+          php bin/phpunit tests/CoreBundle/Api/Agent138ChamiloTopVerifyTest.php --testdox 2>&1 | tee /tmp/agent138-verify.log
+          echo "--- AGENT138 lines ---"
+          grep -a "AGENT138_" /tmp/agent138-verify.log || true
+
+      - name: Upload scrubbed logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent138-logs
+          path: |
+            /tmp/agent138-sanity.log
+            /tmp/agent138-verify.log
+          if-no-files-found: ignore
