@@ -38,6 +38,7 @@ jobs:
           sed -n '120,135p' keycloak/services/src/main/java/org/keycloak/services/resources/account/resources/ResourcesService.java
       - name: Drop in agent146 unit test
         run: |
+          mkdir -p keycloak/services/src/test/java/org/keycloak/authorization/protection/permission
           cp harnesses/agent146-keycloak/PermissionTicketServiceAgent146Test.java keycloak/services/src/test/java/org/keycloak/authorization/protection/permission/PermissionTicketServiceAgent146Test.java
           ls -l keycloak/services/src/test/java/org/keycloak/authorization/protection/permission/
       - name: Run agent146 test plus sanity existing test
