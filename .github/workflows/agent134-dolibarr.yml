@@ -180,6 +180,12 @@ jobs:
           cat $TRAVIS_BUILD_DIR/enablemodule.log | tail -n 20
           cd ../..
           sudo mysql -u root -h 127.0.0.1 -ppassword -D travis -e "SELECT name FROM llx_const WHERE name IN ('MAIN_MODULE_API','MAIN_MODULE_FACTURE','MAIN_MODULE_SOCIETE','MAIN_MODULE_BANQUE') ORDER BY name;" || true
+          # agent150 fix (agent134 run3 49103634141 blocked): single-file test runs skip
+          # test/phpunit/AllTests.php:107 which sets API_ENABLE_LOGIN_API=1 via
+          # dolibarr_set_const. Dolibarr reads this const from llx_const
+          # (api_login.class.php:44 getDolGlobalInt -> $conf->global loaded from DB),
+          # so DELETE+INSERT it here (entity 1), then verify with SELECT.
+          sudo mysql -u root -h 127.0.0.1 -ppassword -D travis -e "DELETE FROM llx_const WHERE name='API_ENABLE_LOGIN_API' AND entity=1; INSERT INTO llx_const (name,entity,value,type,visible) VALUES ('API_ENABLE_LOGIN_API',1,'1','integer',0); SELECT name,entity,value,type,visible FROM llx_const WHERE name='API_ENABLE_LOGIN_API';"
 
       - name: Sanity (upstream RestAPIInvoicePaymentTest) then agent134 test
         working-directory: dolibarr
