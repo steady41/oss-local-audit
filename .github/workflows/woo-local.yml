@@ -25,7 +25,6 @@ jobs:
           --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -proot-ci-dummy"
           --health-interval=5s --health-timeout=3s --health-retries=20
     env:
-      WP_DIR: ${{ runner.temp }}/wp-test
       GA3_OUT: ${{ github.workspace }}/tests-woo-out
       GA3_ADMIN_PASS: ci-admin-pass-ga3
       DB_HOST: 127.0.0.1
@@ -36,7 +35,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run WooCommerce local checks (GA3)
-        run: bash tests-woo/run.sh 2>&1 | tee tests-woo-out/run.log
+        run: |
+          mkdir -p tests-woo-out
+          WP_DIR="${RUNNER_TEMP:-$PWD/wp-test}/wp-test" bash tests-woo/run.sh 2>&1 | tee tests-woo-out/run.log
       - name: Upload summary and capped snippets
         if: always()
         uses: actions/upload-artifact@v4
