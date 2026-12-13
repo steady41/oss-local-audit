@@ -47,6 +47,7 @@ jobs:
           path: owui-src
           sparse-checkout: |
             backend
+            static
           persist-credentials: false
 
       - name: Record run info (no secrets)
