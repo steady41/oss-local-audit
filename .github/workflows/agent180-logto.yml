@@ -1,0 +1,88 @@
+name: agent180-logto-c2-verify
+
+# LOCAL OSS AUDIT verification only (agent180 LOGTO C2): authorization_code
+# org-context token - organization_id claim echoed without membership check
+# (oidc/extra-token-claims.ts getExtraTokenClaimsForOrganizationApiResource)
+# + personal/org scope union (libraries/user.ts findUserScopesForResourceIndicator
+# via oidc/resource.ts findResourceScopes, oidc/init.ts first-party branch).
+# Refresh/token-exchange/M2M-org enforce membership (controls).
+# No prod, no secrets. Mirrors upstream logto-io/logto@dab09dc
+# .github/workflows/main.yml main-test job: Node ^26 / pnpm 12
+# (silverhand-io/actions-node-pnpm-run-steps@v5), `pnpm -r build:test`,
+# then core jest (roots=./build, build via tsconfig.test.json).
+# Filtered here to @logto/core and its workspace dependencies.
+on:
+  workflow_dispatch:
+    inputs:
+      logto_ref:
+        description: "logto ref to check out"
+        required: true
+        default: "dab09dc636a2eb5310330752eb769caf805a70f2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent180-logto-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout logto @ dab09dc (into logto-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: logto-io/logto
+          ref: ${{ inputs.logto_ref }}
+          path: logto-src
+          persist-credentials: false
+
+      - name: Drop in agent180 test (into logto checkout only)
+        run: |
+          cp agent180-logto/extra-token-claims.agent180.test.ts \
+            logto-src/packages/core/src/oidc/extra-token-claims.agent180.test.ts
+          git -C logto-src rev-parse HEAD
+          git -C logto-src status --short | head -20
+
+      - name: Setup Node 26 and pnpm 12 (upstream main.yml versions)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Install pnpm 12
+        run: npm install -g pnpm@12
+
+      - name: Install filtered @logto/core workspace (upstream pnpm 12)
+        working-directory: logto-src
+        run: |
+          pnpm install --frozen-lockfile --filter @logto/core...
+
+      - name: Build for test (filtered, upstream `pnpm -r build:test`)
+        working-directory: logto-src
+        run: |
+          pnpm --filter @logto/core... build:test
+
+      - name: Run existing extra-token-claims + refresh sanity + agent180 test
+        working-directory: logto-src/packages/core
+        run: |
+          set -o pipefail
+          NODE_OPTIONS="--experimental-vm-modules --max_old_space_size=4096" \
+            npx jest \
+            build/oidc/extra-token-claims.test.js \
+            build/oidc/extra-token-claims.agent180.test.js \
+            build/oidc/grants/refresh-token.test.js \
+            --runInBand 2>&1 | tee "$GITHUB_WORKSPACE/agent180-jest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent180 logto C2"
+            grep -h "AGENT180_" agent180-jest.log 2>/dev/null | head -40 || echo "AGENT180_ lines not found (see log)"
+            grep -hE "Test Suites:|Tests:" agent180-jest.log 2>/dev/null | tail -4 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -h "AGENT180_" agent180-jest.log 2>/dev/null | head -40 || true
