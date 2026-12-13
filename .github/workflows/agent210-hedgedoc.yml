@@ -1,0 +1,85 @@
+name: agent210-hedgedoc-c1-verify
+# Local OSS audit CI only (agent204 §C1): WRITE->READ downgrade keeps editing
+# over the already-open realtime websocket because RealtimeConnection adapters
+# capture the constructor parameter `() => acceptEdits`
+# (backend/src/realtime/realtime-note/realtime-connection.ts:50,61) while the
+# permission-change handler only assigns `connection.acceptEdits`
+# (realtime-note.service.ts:174); YDocSyncServerAdapter gates incoming updates
+# on that provider (commons/src/y-doc-sync/y-doc-sync-server-adapter.ts:20-25).
+# HedgeDoc canonical repo is hedgedoc/hedgedoc (hedge-doc/hedge-doc is 404,
+# per agent204); ref pinned to 389206f. Package manager is pnpm 11.24.0
+# (root package.json devEngines; .nvmrc node 24.20.0; pnpm-workspace hoisted).
+# No prod, no secrets. Booleans only in summary.
+on:
+  workflow_dispatch:
+    inputs:
+      hedgedoc_ref:
+        description: "hedgedoc ref to check out"
+        required: true
+        default: "389206fce19abb92c8a2490e0ae95c66f1ea0903"
+permissions:
+  contents: read
+concurrency:
+  group: agent210-hedgedoc-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout hedgedoc@389206f (canonical org hedgedoc/hedgedoc)
+        uses: actions/checkout@v4
+        with:
+          repository: hedgedoc/hedgedoc
+          ref: ${{ inputs.hedgedoc_ref }}
+          path: hedgedoc-src
+          persist-credentials: false
+      - name: Drop in agent210 specs (into backend realtime-note package only)
+        run: |
+          cp tests-agent210-hedgedoc/agent210-realtime-connection-stale.spec.ts hedgedoc-src/backend/src/realtime/realtime-note/
+          cp tests-agent210-hedgedoc/agent210-realtime-update.spec.ts hedgedoc-src/backend/src/realtime/realtime-note/
+          git -C hedgedoc-src rev-parse HEAD
+          grep -n "() => acceptEdits" hedgedoc-src/backend/src/realtime/realtime-note/realtime-connection.ts || true
+          grep -n "connection.acceptEdits =" hedgedoc-src/backend/src/realtime/realtime-note/realtime-note.service.ts || true
+      - name: Set up Node (hedgedoc .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: hedgedoc-src/.nvmrc
+      - name: Set up pnpm (root devEngines pin)
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.24.0 --activate
+          pnpm --version
+          node --version
+      - name: Install backend workspace deps (frozen, filtered to backend+deps)
+        working-directory: hedgedoc-src
+        run: |
+          pnpm install --frozen-lockfile --filter @hedgedoc/backend...
+      - name: Build workspace deps commons+database (backend jest resolves dist)
+        working-directory: hedgedoc-src
+        run: |
+          pnpm --filter @hedgedoc/commons run build
+          pnpm --filter @hedgedoc/database run build
+          ls commons/dist/src/index.js database/dist/cjs/index.js database/dist/esm/index.js
+      - name: Run existing realtime-note sanity + agent210 specs
+        working-directory: hedgedoc-src/backend
+        run: |
+          set -o pipefail
+          pnpm exec jest src/realtime/realtime-note/realtime-connection.spec.ts src/realtime/realtime-note/realtime-note.service.spec.ts src/realtime/realtime-note/realtime-note.spec.ts src/realtime/realtime-note/agent210-realtime-connection-stale.spec.ts src/realtime/realtime-note/agent210-realtime-update.spec.ts --runInBand 2>&1 | tee "$GITHUB_WORKSPACE/agent210-jest.log"
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent210 hedgedoc C1"
+            grep -h "AGENT210_RESULTS\|AGENT210_UPDATE_RESULTS" agent210-jest.log 2>/dev/null || echo "AGENT210_RESULTS_MISSING"
+            grep -hE "Test Suites:|Tests:" agent210-jest.log 2>/dev/null | tail -2 || true
+            echo "DENY_control: realtime-note.service.spec should_close_connection_for_removed (sanity above)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent210-hedgedoc-log
+          path: agent210-jest.log
+          if-no-files-found: ignore
