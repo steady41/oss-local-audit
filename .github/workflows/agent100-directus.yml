@@ -9,6 +9,13 @@ name: agent100-directus-c1-verify
 # status codes / booleans / counts. No prod contact, no submissions.
 on:
   workflow_dispatch:
+  # Branch-scoped push trigger: registers a branch-only workflow so it can be
+  # dispatched (same pattern as agent103); only ever fires on this branch.
+  push:
+    branches: [agent100-directus]
+    paths:
+      - ".github/workflows/agent100-directus.yml"
+      - "agent100-directus/test_c1.py"
 
 permissions:
   contents: read
