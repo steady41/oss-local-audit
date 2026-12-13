@@ -54,7 +54,7 @@ class Agent125GlpiC1Test extends DbTestCase
         }
     }
 
-    /** @return array{0:int,1:int,2:int} [entityA, entityB, techUserId] as superadmin session */
+    /** @return array{0:int,1:int,2:int,3:int} [entityA, entityB, techUserId, techProfileId] as superadmin session */
     private function arrangeTech(): array
     {
         $this->login();
@@ -82,12 +82,12 @@ class Agent125GlpiC1Test extends DbTestCase
             'entities_id' => $entityA->getID(),
             'is_recursive' => 0,
         ]);
-        return [(int) $entityA->getID(), (int) $entityB->getID(), (int) $user->getID()];
+        return [(int) $entityA->getID(), (int) $entityB->getID(), (int) $user->getID(), (int) $techProfileId];
     }
 
     public function testComputerMoveToInaccessibleEntityViaApiUpdateItems(): void
     {
-        [$aId, $bId] = $this->arrangeTech();
+        [$aId, $bId, $techUserId, $techProfileId] = $this->arrangeTech();
         $computer = $this->createItem(Computer::class, [
             'name' => 'agent125-pc-A',
             'entities_id' => $aId,
@@ -96,6 +96,8 @@ class Agent125GlpiC1Test extends DbTestCase
         $this->log125("PRE entities_id=$aId cid=$cid targetB=$bId");
 
         $this->login('agent125tech');
+        Session::changeProfile($techProfileId);
+        $this->log125('PROFILE active=' . ($_SESSION['glpiactiveprofile']['id'] ?? -1) . ' entities=' . json_encode($_SESSION['glpiactiveprofile']['entities'] ?? null));
         $this->setEntity($aId, false);
         $canUpdate = (new Computer())->can($cid, UPDATE);
         $haveA = Session::haveAccessToEntity($aId);
@@ -141,7 +143,7 @@ class Agent125GlpiC1Test extends DbTestCase
 
     public function testItilTicketMoveToInaccessibleEntityIsBlocked(): void
     {
-        [$aId, $bId] = $this->arrangeTech();
+        [$aId, $bId, $techUserId, $techProfileId] = $this->arrangeTech();
         $ticket = $this->createItem(Ticket::class, [
             'name' => 'agent125-ticket-A',
             'entities_id' => $aId,
@@ -149,6 +151,7 @@ class Agent125GlpiC1Test extends DbTestCase
         $tid = (int) $ticket->getID();
 
         $this->login('agent125tech');
+        Session::changeProfile($techProfileId);
         $this->setEntity($aId, false);
         $canUpdate = (new Ticket())->can($tid, UPDATE);
         $haveB = Session::haveAccessToEntity($bId);
