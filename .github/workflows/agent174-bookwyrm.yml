@@ -1,0 +1,129 @@
+name: agent174-bookwyrm-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent170 BOOKWYRM C1): BookWyrm user-import
+# retry POST missing owner check copies victim archive_file to attacker retry job.
+# No prod, no secrets in repo/logs; postgres creds are upstream CI ephemeral values.
+# Mirrors upstream mouse-reeve/bookwyrm@99ffe50 .github/workflows/python.yml:
+# python 3.11, postgres:17 service (we also add redis per assignment), POSTGRES_*
+# env, pip install --group main --group dev, cp .env.example .env,
+# compile_themes + collectstatic, pytest with their pytest.ini settings.
+# Upstream uses memory:// celery broker in pytest.ini env, so no worker needed;
+# test patches BookwyrmImportJob.start_job as upstream test_user_import.py does.
+on:
+  workflow_dispatch:
+    inputs:
+      bookwyrm_ref:
+        description: "bookwyrm ref to check out"
+        required: true
+        default: "99ffe50c970826ea2398139cfecfe9658477e847"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent174-bookwyrm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  POSTGRES_HOST: 127.0.0.1
+  PGPORT: 5432
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: hunter2
+  POSTGRES_DB: github_actions
+  SECRET_KEY: beepbeep
+  EMAIL_HOST_USER: ""
+  EMAIL_HOST_PASSWORD: ""
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: hunter2
+          POSTGRES_DB: github_actions
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout bookwyrm @ ref (into bookwyrm-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: mouse-reeve/bookwyrm
+          ref: ${{ inputs.bookwyrm_ref }}
+          path: bookwyrm-src
+          persist-credentials: false
+
+      - name: Drop in agent174 C1 test (into bookwyrm checkout only)
+        run: |
+          cp tests-bookwyrm-c1/test_agent174_bookwyrm_c1.py \
+            bookwyrm-src/bookwyrm/tests/views/imports/test_agent174_bookwyrm_c1.py
+          git -C bookwyrm-src rev-parse HEAD
+          git -C bookwyrm-src status --short | head -20
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        working-directory: bookwyrm-src
+        run: |
+          python -m pip install --upgrade "pip>=25.1.0"
+          pip install --group main --group dev
+          pip install pytest-github-actions-annotate-failures
+
+      - name: Set up .env
+        working-directory: bookwyrm-src
+        run: cp .env.example .env
+
+      - name: Compile themes and collect statics
+        working-directory: bookwyrm-src
+        run: |
+          python ./manage.py compile_themes
+          python ./manage.py collectstatic --no-input
+
+      - name: Run sanity imports tests + agent174 C1 matrix
+        working-directory: bookwyrm-src
+        run: |
+          set -o pipefail
+          pytest -o addopts='' -p no:cacheprovider -s \
+            bookwyrm/tests/views/imports/test_user_import.py \
+            bookwyrm/tests/views/imports/test_import_troubleshoot.py \
+            bookwyrm/tests/views/imports/test_agent174_bookwyrm_c1.py \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent174-pytest.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent174 bookwyrm C1"
+            grep -h "AGENT174_RESULTS" agent174-pytest.log || echo "AGENT174_RESULTS not found (see log)"
+            grep -hE "[0-9]+ (passed|failed|error)" agent174-pytest.log | tail -1 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pytest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent174-bookwyrm-c1-log
+          path: agent174-pytest.log
+          if-no-files-found: ignore
