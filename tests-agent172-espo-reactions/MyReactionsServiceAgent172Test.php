@@ -79,7 +79,11 @@ class MyReactionsServiceAgent172Test extends TestCase
         $note->method('getType')->willReturn(Note::TYPE_POST);
         $note->method('getParentType')->willReturn('Opportunity');
         $note->method('getParentId')->willReturn($this->parentId);
-        $note->method('getEntityType')->willReturn(Note::ENTITY_TYPE);
+        // getEntityType() is final in Espo\ORM\BaseEntity (returns $this->entityType);
+        // cannot stub it on a mock, so set the protected property directly.
+        $prop = new \ReflectionProperty(\Espo\ORM\BaseEntity::class, 'entityType');
+        $prop->setAccessible(true);
+        $prop->setValue($note, Note::ENTITY_TYPE);
         return $note;
     }
 
