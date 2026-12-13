@@ -1,0 +1,145 @@
+name: agent135-ghost-c2-verify
+
+# Agent135: TryGhost/Ghost@7678007 v6.83.1-rc.0, schedules.publish frame widening.
+# Local OSS audit only: upstream unit test in CI runner, no prod/secrets/submissions.
+# Mirrors upstream .github/workflows/ci.yml job_unit-tests + .github/actions/setup-node-pnpm:
+# Node 26.15.0 (devEngines.runtime, engines ^22.24||^24.24||^26.15), pnpm from packageManager,
+# pnpm install --frozen-lockfile --no-runtime --trust-lockfile --config.side-effects-cache=false,
+# pnpm store cache restore/save keyed on pnpm-lock.yaml.
+# Test invocation: docs/contributing/testing.md "Run Focused Tests" - direct Vitest from ghost/
+# loads workspace packages from src via `source` condition and needs only card assets
+# (pnpm build:assets), which `pnpm nx run ghost:test:unit <file>` would also prepare via
+# build:assets+^build. We use the direct path (same as ghost package.json test:single for
+# test/unit/*) to keep the run to the permissions files.
+on:
+  workflow_dispatch:
+  push:
+    branches: [agent135-ghost]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent135-ghost-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GHOST_REF: 76780079fc79c6645d650742394789d91d7ad82d
+  NODE_VERSION: "26.15.0"
+  DISABLE_V8_COMPILE_CACHE: "1"
+
+jobs:
+  c2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout TryGhost/Ghost pin
+        uses: actions/checkout@v4
+        with:
+          repository: TryGhost/Ghost
+          ref: ${{ env.GHOST_REF }}
+          path: ghost-src
+          persist-credentials: false
+
+      - name: Drop in agent135 test (into Ghost checkout only)
+        run: |
+          cp tests-agent135/agent135-schedules-publish.test.ts \
+            ghost-src/ghost/test/unit/server/auth/permissions/agent135-schedules-publish.test.ts
+          git -C ghost-src rev-parse HEAD | tee agent135-ghost-head.txt
+          grep '"version"' ghost-src/ghost/package.json | head -1 || true
+
+      - name: Setup pnpm (packageManager field)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 upstream pin
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Locate pnpm store + restore cache (upstream setup-node-pnpm pattern)
+        id: pnpm-store
+        working-directory: ghost-src
+        run: |
+          echo "pnpm_config_enable_global_virtual_store=false" >> "$GITHUB_ENV"
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          pnpm -v; node -v
+
+      - name: Restore pnpm store
+        id: restore-pnpm-store
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ghost-src/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies (upstream unit job args)
+        working-directory: ghost-src
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile --no-runtime --trust-lockfile --config.side-effects-cache=false 2>&1 | tee "$GITHUB_WORKSPACE/agent135-install.log"
+
+      - name: Save pnpm store
+        if: steps.restore-pnpm-store.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.restore-pnpm-store.outputs.cache-primary-key }}
+
+      - name: Run info
+        run: |
+          mkdir -p outputs
+          {
+            echo "ghost_ref=${{ env.GHOST_REF }}"
+            cat agent135-ghost-head.txt || true
+            echo "node=$(node -v) pnpm=$(pnpm -v)"
+            grep '"version"' ghost-src/ghost/package.json | head -1 || true
+            grep -A3 '"engines"' ghost-src/package.json | head -5 || true
+          } | tee outputs/run-info.txt
+          cp tests-agent135/agent135-schedules-publish.test.ts outputs/agent135-schedules-publish.test.ts
+
+      - name: Build card assets (direct Vitest prerequisite per testing.md)
+        working-directory: ghost-src/ghost
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          pnpm build:assets 2>&1 | tee "$GITHUB_WORKSPACE/outputs/agent135-build-assets.log"
+
+      - name: Sanity - existing permissions unit tests
+        working-directory: ghost-src/ghost
+        timeout-minutes: 10
+        env:
+          TZ: America/New_York
+        run: |
+          set -o pipefail
+          pnpm exec vitest run test/unit/server/auth/permissions/can-this.test.ts test/unit/server/auth/permissions/role-permissions.test.ts test/unit/server/auth/permissions/role-grants.test.ts 2>&1 | tee "$GITHUB_WORKSPACE/outputs/agent135-sanity.log"
+
+      - name: Agent135 schedules.publish frame test
+        working-directory: ghost-src/ghost
+        timeout-minutes: 10
+        env:
+          TZ: America/New_York
+        run: |
+          set -o pipefail
+          pnpm exec vitest run test/unit/server/auth/permissions/agent135-schedules-publish.test.ts 2>&1 | tee "$GITHUB_WORKSPACE/outputs/agent135-test.log"
+
+      - name: Extract verdict lines
+        if: always()
+        run: |
+          mkdir -p outputs
+          { grep -hE "AGENT135-CASE|agent135-schedules-publish|Test Files|Tests |PASS|FAIL|passed|failed" outputs/agent135-test.log outputs/agent135-sanity.log 2>/dev/null || echo "no-logs"; } > outputs/agent135-verdict.txt || true
+          cat outputs/agent135-verdict.txt || true
+          {
+            echo "## agent135 ghost C2"
+            cat outputs/agent135-verdict.txt || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs + test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent135-ghost-c2
+          path: outputs/
+          if-no-files-found: warn
