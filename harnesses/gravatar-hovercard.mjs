@@ -26,7 +26,7 @@
 // jsdom globals MUST be installed before importing the bundle. One jsdom
 // window is therefore reused for all cases (cards removed between cases).
 import { JSDOM } from 'jsdom';
-import { existsSync, writeSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const cap = (v, n = 220) => String(v ?? '').slice(0, n);
@@ -503,14 +503,12 @@ const verdict = {
   fetch_path_any_javascript_href: byCase.fetch_integrated_mock_profile?.any_javascript_href ?? null,
 };
 
-// Synchronous full write: console.log to a pipe is async and process.exit()
-// would truncate this >64KiB JSON (observed in CI round 1 at exactly 65536 B).
-function writeAllSync(fd, str) {
-  const buf = Buffer.from(str);
-  let off = 0;
-  while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
-}
-writeAllSync(1, JSON.stringify({
+// Await the stdout flush callback before exit: console.log + process.exit()
+// truncates this >64KiB JSON on a pipe (CI round 1, exactly 65536 B), and a
+// synchronous writeSync throws EAGAIN on GitHub's non-blocking pipe (round 2).
+// The workflow also redirects stdout to a regular file (no tee) as a belt.
+await new Promise((resolve, reject) => {
+  process.stdout.write(JSON.stringify({
   harness: 'gravatar-hovercard',
   note: 'Local jsdom only; fetch stubbed; markers ZZGA6; exit 0 = harness ran, verdicts are in JSON.',
   sdk: {
@@ -521,7 +519,8 @@ writeAllSync(1, JSON.stringify({
   windowOrigin: window.location.origin,
   cases,
   verdict,
-}, null, 2) + '\n');
+}, null, 2) + '\n', (err) => (err ? reject(err) : resolve()));
+});
 
 try { window.close(); } catch {}
 process.exit(0);

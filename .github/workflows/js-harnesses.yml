@@ -28,10 +28,12 @@ jobs:
           mkdir -p outputs
           node harnesses/github-sim.mjs 2>&1 | tee outputs/github-sim.json
       - name: Run Gravatar hovercard harness
+        # No tee pipe: the JSON is >64KiB and a pipe can truncate/EAGAIN
+        # (rounds 1-2). Redirect to a regular file, then print only verdict.
         run: |
-          set -o pipefail
           mkdir -p outputs
-          node harnesses/gravatar-hovercard.mjs 2>&1 | tee outputs/gravatar-hovercard.json
+          node harnesses/gravatar-hovercard.mjs > outputs/gravatar-hovercard.json
+          python3 -c "import json; print(json.dumps(json.load(open('outputs/gravatar-hovercard.json'))['verdict'], indent=2))"
       - name: Upload outputs
         if: always()
         uses: actions/upload-artifact@v4
