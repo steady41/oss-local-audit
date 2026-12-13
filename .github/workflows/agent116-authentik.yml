@@ -1,6 +1,11 @@
 name: agent116-authentik-scim-verify
 on:
   workflow_dispatch:
+  push:
+    branches: [agent116-authentik]
+    paths:
+      - ".github/workflows/agent116-authentik.yml"
+      - "tests-authentik-scim/**"
 permissions:
   contents: read
 jobs:
