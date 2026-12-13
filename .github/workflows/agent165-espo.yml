@@ -36,14 +36,19 @@ jobs:
           path: espocrm-src
           persist-credentials: false
 
-      - name: Drop in agent165 test (into espocrm checkout only)
+      - name: Drop in agent165 + agent172 tests (into espocrm checkout only)
         run: |
           mkdir -p espocrm-src/tests/unit/Espo/Tools/OAuth
           cp tests-agent165-espo/ConnectionServiceAgent165Test.php \
             espocrm-src/tests/unit/Espo/Tools/OAuth/ConnectionServiceAgent165Test.php
+          mkdir -p espocrm-src/tests/unit/Espo/Tools/Stream
+          cp tests-agent172-espo-reactions/MyReactionsServiceAgent172Test.php \
+            espocrm-src/tests/unit/Espo/Tools/Stream/MyReactionsServiceAgent172Test.php
           git -C espocrm-src rev-parse HEAD
           grep -n "function connect\|function disconnect\|function getAuthorizationData" \
             espocrm-src/application/Espo/Tools/OAuth/ConnectionService.php
+          grep -n "function react\|function unReact" \
+            espocrm-src/application/Espo/Tools/Stream/MyReactionsService.php
 
       - name: Setup PHP 8.4 (upstream test.yml)
         uses: shivammathur/setup-php@v2
@@ -56,14 +61,15 @@ jobs:
         working-directory: espocrm-src
         run: composer install --no-interaction --prefer-dist 2>&1 | tail -5
 
-      - name: Sanity (nearest existing Tools test) + agent165 OAuth test
+      - name: Sanity (existing Tools test) + agent165 OAuth test + agent172 reactions test
         working-directory: espocrm-src
         run: |
           set -o pipefail
           vendor/bin/phpunit --debug --testsuite unit \
             tests/unit/Espo/Tools/Export/ParamsTest.php \
             tests/unit/Espo/Tools/OAuth/ConnectionServiceAgent165Test.php \
-            2>&1 | tee "$GITHUB_WORKSPACE/agent165-phpunit.log"
+            tests/unit/Espo/Tools/Stream/MyReactionsServiceAgent172Test.php \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent165-phpunit.log" | tee "$GITHUB_WORKSPACE/agent172-phpunit.log"
 
       - name: Job summary (booleans only)
         if: always()
@@ -71,6 +77,8 @@ jobs:
           {
             echo "## agent165 espo oauth"
             grep -h "AGENT165_RESULTS" agent165-phpunit.log || echo "AGENT165_RESULTS not found (see log)"
+            echo "## agent172 espo reactions"
+            grep -h "AGENT172_RESULTS" agent172-phpunit.log || grep -h "AGENT172_RESULTS" agent165-phpunit.log || echo "AGENT172_RESULTS not found (see log)"
             grep -hE "^(OK|FAILURES|ERRORS|Tests:)" agent165-phpunit.log | tail -3 || true
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -79,5 +87,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: agent165-espo-log
-          path: agent165-phpunit.log
+          path: |
+            agent165-phpunit.log
+            agent172-phpunit.log
           if-no-files-found: ignore
