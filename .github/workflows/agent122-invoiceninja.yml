@@ -1,0 +1,174 @@
+name: agent122-invoiceninja-c8c6-verify
+
+# LOCAL OSS AUDIT verification only (agent114 C6/C8 / agent122): Invoice Ninja
+# @ 40a67c4. C8: User::hasPermission substring match (create_expense_categories
+# grants create_expense). C6: POST /api/v1/preview (ShowPreviewRequest
+# authorize=true) renders a real own-company invoice PDF/HTML without any
+# view permission. No prod instances, no submissions, no real secrets in
+# repo/logs; DB/redis creds are ephemeral in-runner dummies copied from the
+# upstream phpunit workflow (ninja/ninja, root). Token secrets are never printed.
+# Upstream setup mirrored from .github/workflows/phpunit.yml @40a67c4:
+# PHP matrix 8.3-8.5 (we pin 8.3, composer.json ^8.2|^8.3|^8.4|^8.5), mariadb:11.4
+# + redis services, cp .env.ci .env (upstream has no .env.testing at this commit;
+# .env.ci is what the upstream workflow uses), composer install, key:generate,
+# ninja:post-update, migrate + db:seed, tests run with QUEUE/CACHE/SESSION
+# overridden to sync/array/array (as upstream's Run Testsuite step).
+on:
+  push:
+    branches:
+      - agent122-invoiceninja
+    paths:
+      - ".github/workflows/agent122-invoiceninja.yml"
+      - "tests-agent122/**"
+  workflow_dispatch:
+    inputs:
+      invoiceninja_ref:
+        description: "Invoice Ninja ref to check out"
+        required: true
+        default: "40a67c46068791a36990b208e1f189a3cf83e392"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent122-invoiceninja-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DB_CONNECTION: mysql
+  DB_DATABASE1: ninja
+  DB_USERNAME1: root
+  DB_PASSWORD1: ninja
+  DB_HOST1: "127.0.0.1"
+  DB_PORT1: "3306"
+  DB_DATABASE: ninja
+  DB_USERNAME: root
+  DB_PASSWORD: ninja
+  DB_HOST: "127.0.0.1"
+  DB_PORT: "3306"
+  BROADCAST_DRIVER: log
+  CACHE_DRIVER: redis
+  REDIS_HOST: "127.0.0.1"
+  REDIS_PORT: "6379"
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: redis
+  NINJA_ENVIRONMENT: hosted
+  MULTI_DB_ENABLED: "false"
+  TRAVIS: "true"
+  MAIL_MAILER: log
+  PDF_GENERATOR: simulator
+  PDF_GENERATOR_REAL: snappdf
+  SENTRY_SAMPLE_RATE: "0"
+  SENTRY_TRACES_SAMPLE_RATE: "0"
+  SENTRY_PROFILES_SAMPLE_RATE: "0"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MYSQL_USER: ninja
+          MYSQL_PASSWORD: ninja
+          MYSQL_DATABASE: ninja
+          MYSQL_ROOT_PASSWORD: ninja
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+      redis:
+        image: redis
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Invoice Ninja @ ${{ inputs.invoiceninja_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: invoiceninja/invoiceninja
+          ref: ${{ inputs.invoiceninja_ref }}
+          path: invoiceninja-src
+          persist-credentials: false
+
+      - name: Drop in agent122 tests (into Invoice Ninja checkout only)
+        run: |
+          cp tests-agent122/Agent122PermissionsTest.php invoiceninja-src/tests/Unit/Agent122PermissionsTest.php
+          cp tests-agent122/Agent122PreviewTest.php invoiceninja-src/tests/Feature/Agent122PreviewTest.php
+          git -C invoiceninja-src rev-parse HEAD
+          sudo echo "127.0.0.1 ninja.test" | sudo tee -a /etc/hosts
+
+      - name: Set up PHP 8.3 (upstream phpunit workflow extensions)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mysql, mysqlnd, sqlite3, bcmath, gmp, gd, curl, zip, openssl, mbstring, xml, redis, :psr
+          coverage: none
+          tools: composer:v2
+          ini-values: opcache.enable_cli=1, memory_limit=1024M
+
+      - name: Copy .env (.env.ci upstream, ports remapped to fixed 3306)
+        working-directory: invoiceninja-src
+        run: |
+          cp .env.ci .env
+          sed -i 's/32768/3306/g' .env
+
+      - name: Install composer dependencies
+        working-directory: invoiceninja-src
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export COMPOSER_AUTH=$(php -r 'echo json_encode(["github-oauth" => ["github.com" => getenv("GH_TOKEN")]]);')
+          composer install --no-interaction --prefer-dist
+
+      - name: Prepare + migrate + seed (upstream)
+        working-directory: invoiceninja-src
+        run: |
+          php artisan key:generate
+          php artisan config:clear
+          php artisan ninja:post-update
+          php artisan optimize:clear
+          php artisan migrate --force -n
+          php artisan db:seed --force -n
+
+      - name: Upstream sanity + agent122 C8 + C6 tests
+        working-directory: invoiceninja-src
+        env:
+          AGENT122_RESULTS_FILE: ${{ github.workspace }}/agent122-results.txt
+          QUEUE_CONNECTION: sync
+          CACHE_DRIVER: array
+          SESSION_DRIVER: array
+        run: |
+          set -o pipefail
+          php ./vendor/bin/phpunit --filter 'testViewClientPermission|testIntersectPermissions' tests/Unit/PermissionsTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent122-phpunit.log"
+          php ./vendor/bin/phpunit tests/Unit/Agent122PermissionsTest.php 2>&1 | tee -a "$GITHUB_WORKSPACE/agent122-phpunit.log"
+          php ./vendor/bin/phpunit tests/Feature/Agent122PreviewTest.php 2>&1 | tee -a "$GITHUB_WORKSPACE/agent122-phpunit.log"
+
+      - name: Job summary (statuses/booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent122 invoiceninja C8/C6"
+            cat agent122-results.txt 2>/dev/null || grep -h "AGENT122_.*_RESULTS" agent122-phpunit.log || echo "AGENT122 results not found (see log)"
+            grep -hE "^(OK|FAILURES|ERRORS|Tests:)" agent122-phpunit.log | tail -5 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload phpunit log + results line
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent122-invoiceninja-log
+          path: |
+            agent122-phpunit.log
+            agent122-results.txt
+          if-no-files-found: ignore
