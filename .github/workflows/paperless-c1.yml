@@ -54,7 +54,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv (upstream DEFAULT_UV_VERSION 0.13.x)
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (upstream pin)
         with:
           version: "0.13.x"
           enable-cache: true
