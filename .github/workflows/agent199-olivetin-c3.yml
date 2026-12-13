@@ -1,0 +1,99 @@
+name: agent199-olivetin-c3-verify
+
+# LOCAL OSS AUDIT verification only (agent199 OLIVETIN-C3, from agent181):
+# policy-enforcement gaps in the api handlers (service/internal/api/api.go):
+# ShowLogList is only copied into Init/effective-policy responses and never
+# checked by GetLogs/ExecutionStatus (per-action Logs bit still applies);
+# ServerDiagnostics (:992-1007) lacks the ShowDiagnostics deny that
+# GetDiagnostics (:1300-1304) has; DumpVars (:1009-1028) and
+# DumpPublicIdActionMap (:1037-1060) have no per-user check, only the
+# global insecureAllowDump* flags (operator opt-in).
+# Mirrors upstream OliveTin/OliveTin@f3f581b service/go.mod (go 1.26.7,
+# actions/setup-go go-version-file per upstream build-and-release.yml)
+# and upstream test entry (service/Makefile unittests: go test ./...
+# from service/; here scoped to the relevant existing api tests), as
+# the agent186/agent191 harness. No prod, no secrets; the test redirects
+# stdout around DumpVars (handler prints to server stdout) and prints
+# booleans only.
+on:
+  workflow_dispatch:
+    inputs:
+      olivetin_ref:
+        description: "OliveTin ref to check out"
+        required: true
+        default: "f3f581b4d59c9cd8d30214b00531651aba0fdf30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent199-olivetin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout OliveTin @ ref (into olivetin-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: OliveTin/OliveTin
+          ref: ${{ inputs.olivetin_ref }}
+          path: olivetin-src
+          persist-credentials: false
+
+      - name: Set up Go (per upstream service/go.mod)
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'olivetin-src/service/go.mod'
+          cache: true
+          cache-dependency-path: |
+            olivetin-src/service/go.mod
+            olivetin-src/service/go.sum
+
+      - name: Show upstream ref + Go version
+        working-directory: olivetin-src/service
+        run: |
+          git -C "$GITHUB_WORKSPACE/olivetin-src" rev-parse HEAD
+          go version
+          head -5 go.mod
+
+      - name: Run existing related api tests (sanity, upstream tests scoped)
+        working-directory: olivetin-src/service
+        run: |
+          set -o pipefail
+          go test ./internal/api/ -count=1 -run 'TestGetDiagnosticsReturnsConfigIssues|TestInitHidesConfigIssueCountWithoutDiagnostics|TestGetLogsFilterExpression|TestGetLogsIncludesStoredArguments|TestStartActionAndWaitDeniesLogsPermission' -v 2>&1 | tee "$GITHUB_WORKSPACE/agent199-api-sanity.log"
+
+      - name: Drop in agent199 C3 test (into olivetin-src checkout only)
+        run: |
+          cp tests-olivetin-c3/api_agent199_c3_test.go \
+            olivetin-src/service/internal/api/api_agent199_c3_test.go
+          git -C olivetin-src status --short | head -20
+
+      - name: Run agent199 C3 test
+        working-directory: olivetin-src/service
+        run: |
+          set -o pipefail
+          go test ./internal/api/ -run TestAgent199OliveTinC3PolicyGaps -count=1 -v 2>&1 | tee "$GITHUB_WORKSPACE/agent199-c3.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent199 olivetin C3"
+            grep -h "AGENT199_RESULTS" agent199-c3.log || echo "AGENT199_RESULTS not found (see log)"
+            grep -hE "^(ok|FAIL|--- (PASS|FAIL))" agent199-api-sanity.log agent199-c3.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent199-olivetin-c3-log
+          path: |
+            agent199-api-sanity.log
+            agent199-c3.log
+          if-no-files-found: ignore
