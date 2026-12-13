@@ -1,0 +1,116 @@
+name: agent124-snipe-c1-verify
+
+# LOCAL OSS AUDIT verification only (agent108 Snipe-IT C1): Helper::checkLowInventory
+# fromSub derived tables may drop CompanyableScope under FMCS, leaking other-company
+# low-stock rows via /api/v1/low-stock. No prod, no submissions, no secrets in repo/logs;
+# MariaDB root password is empty/ephemeral in-runner only (upstream tests-mysql pattern).
+on:
+  workflow_dispatch:
+    inputs:
+      snipe_ref:
+        description: "snipe-it ref to check out"
+        required: true
+        default: "0f5e16862deff429218750c3aee8817c80c2a97e"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent124-snipe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+          MYSQL_DATABASE: mysql_testing
+        ports:
+          - 33306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=5
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: "33306"
+      DB_DATABASE: mysql_testing
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      LOG_CHANNEL: single
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout snipe-it @ ${{ inputs.snipe_ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: snipe/snipe-it
+          ref: ${{ inputs.snipe_ref }}
+          path: snipe-src
+          persist-credentials: false
+
+      - name: Drop in agent124 test (into snipe checkout only)
+        run: |
+          cp tests-snipe124/Agent124LowStockFmcsTest.php snipe-src/tests/Feature/Helpers/Agent124LowStockFmcsTest.php
+          git -C snipe-src rev-parse HEAD
+
+      - name: Set up PHP 8.3 (upstream tests-mysql matrix range)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+          ini-values: memory_limit=1G
+
+      - name: Copy .env + install dependencies (upstream tests-mysql)
+        working-directory: snipe-src
+        run: |
+          cp -v .env.testing.example .env
+          cp -v .env.testing.example .env.testing
+          composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
+
+      - name: Setup Laravel (upstream tests-mysql: key, migrate, passport)
+        working-directory: snipe-src
+        run: |
+          php artisan key:generate
+          php artisan migrate --force
+          php artisan passport:install --no-interaction
+          chmod -R 777 storage bootstrap/cache
+          chmod 600 storage/oauth-private.key storage/oauth-public.key
+
+      - name: Sanity - upstream low-stock tests
+        working-directory: snipe-src
+        run: |
+          set -o pipefail
+          php artisan test tests/Feature/Helpers/CheckLowInventoryTest.php tests/Feature/Dashboard/Api/LowStockApiVisibilityTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent124-sanity.log"
+
+      - name: Agent124 FMCS low-stock test
+        working-directory: snipe-src
+        run: |
+          set -o pipefail
+          php artisan test tests/Feature/Helpers/Agent124LowStockFmcsTest.php 2>&1 | tee "$GITHUB_WORKSPACE/agent124-test.log"
+
+      - name: Job summary (marker booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent124 snipe C1"
+            grep -h "AGENT124_" agent124-test.log agent124-sanity.log snipe-src/storage/logs/*.log 2>/dev/null | head -n 20 || echo "AGENT124_RESULTS not found (test may have failed before printing)"
+            echo "sanity tail:"
+            tail -n 20 agent124-sanity.log 2>/dev/null || true
+            echo "agent124 tail:"
+            tail -n 30 agent124-test.log 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload agent124 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent124-snipe-logs
+          path: |
+            agent124-test.log
+            agent124-sanity.log
+          if-no-files-found: ignore
+          retention-days: 7
