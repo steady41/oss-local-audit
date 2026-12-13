@@ -14,14 +14,27 @@ if ( ! $order_id || ! $out ) {
 	exit( 2 );
 }
 wp_set_current_user( 1 ); // CI admin created by run.sh.
+// wp-cli is not an admin request, so Woo's admin includes are not loaded.
+// Load the admin text-input helpers + meta-box class explicitly.
+$woo_admin = WP_PLUGIN_DIR . '/woocommerce/includes/admin/';
+require_once $woo_admin . 'wc-admin-functions.php';
+require_once $woo_admin . 'meta-boxes/class-wc-meta-box-order-data.php';
 $order = wc_get_order( $order_id );
 if ( ! $order ) {
 	fwrite( STDERR, "order not found\n" );
 	exit( 3 );
 }
 $GLOBALS['theorder'] = $order;
-ob_start();
-WC_Meta_Box_Order_Data::output( $order );
-$html = ob_get_clean();
+try {
+	ob_start();
+	WC_Meta_Box_Order_Data::output( $order );
+	$html = ob_get_clean();
+} catch ( Throwable $e ) {
+	if ( ob_get_level() > 0 ) {
+		ob_end_clean();
+	}
+	fwrite( STDERR, 'RENDER_ERROR ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine() . "\n" );
+	exit( 4 );
+}
 file_put_contents( $out, $html );
 echo 'RENDER_BYTES=' . strlen( $html ) . "\n";

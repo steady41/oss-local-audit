@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run WooCommerce local checks (GA3)
         run: |
+          set -o pipefail
           mkdir -p tests-woo-out
           WP_DIR="${RUNNER_TEMP:-$PWD/wp-test}/wp-test" bash tests-woo/run.sh 2>&1 | tee tests-woo-out/run.log
       - name: Upload summary and capped snippets
@@ -47,4 +48,5 @@ jobs:
             tests-woo-out/summary.txt
             tests-woo-out/snippets.txt
             tests-woo-out/storeapi.txt
+            tests-woo-out/render.log
           if-no-files-found: warn

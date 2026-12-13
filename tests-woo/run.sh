@@ -26,7 +26,7 @@ mkdir -p "$GA3_OUT" "$GA3_OUT/bin"
 SUMMARY="$GA3_OUT/summary.txt"
 SNIPPETS="$GA3_OUT/snippets.txt"
 STOREAPI="$GA3_OUT/storeapi.txt"
-: > "$SUMMARY"; : > "$SNIPPETS"; : > "$STOREAPI"
+: > "$SUMMARY"; : > "$SNIPPETS"; : > "$STOREAPI"; : > "$GA3_OUT/render.log"
 
 SERVER_PID=""
 cleanup() {
@@ -129,7 +129,7 @@ esac
 
 # ---- Render admin meta box: baseline (stock field list) ----
 render_order() { # $1 outfile
-  GA3_ORDER_ID="$ORDER_ID" GA3_RENDER_OUT="$1" wpcli eval-file "$SCRIPT_DIR/render-order.php" >/dev/null 2>&1
+  GA3_ORDER_ID="$ORDER_ID" GA3_RENDER_OUT="$1" wpcli eval-file "$SCRIPT_DIR/render-order.php" >>"$GA3_OUT/render.log" 2>&1
 }
 render_order "$GA3_OUT/render-baseline.html" || note "WARN baseline render exit nonzero"
 extract_snippets "$GA3_OUT/render-baseline.html" "baseline stock fields, no mu-plugin"
@@ -188,11 +188,11 @@ do_req() { # $1 method $2 route $3 json $4 bodyfile
   [ -n "$n" ] && NONCE="$n"
   [ -n "$t" ] && CART_TOKEN="$t"
 }
-total_of() { # $1 bodyfile -> totals.total only
+total_of() { # $1 bodyfile -> totals.total_price (newer Woo), fallback totals.total; only this field is read
   python3 -c 'import json,sys
 try:
  d=json.load(open(sys.argv[1])); t=d.get("totals",{})
- print(t.get("total","") if isinstance(t,dict) else "")
+ print((t.get("total_price") or t.get("total") or "") if isinstance(t,dict) else "")
 except Exception: print("")' "$1" 2>/dev/null || echo ""
 }
 record_store() { printf '%s status=%s total=%s\n' "$1" "$HTTP_STATUS" "$(total_of "$2")" >> "$STOREAPI"; }
