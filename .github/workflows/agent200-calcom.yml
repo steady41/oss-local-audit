@@ -1,0 +1,76 @@
+name: agent200-calcom-c3c4-verify
+on:
+  push:
+    branches: [agent188-calcom]
+    paths: [".github/workflows/agent200-calcom.yml", "agent200-calcom/**"]
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout audit (test file)
+        uses: actions/checkout@v4
+        with: { path: audit }
+      - name: Checkout calcom/cal.com @ae027bb
+        uses: actions/checkout@v4
+        with:
+          repository: calcom/cal.com
+          ref: ae027bb70e694e2d2c44569f398d6cbcee0389b1
+          path: calcom-src
+          fetch-depth: 1
+      - name: Setup node 22
+        uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Static trace (C3 gate chain + C4 gate chain)
+        run: |
+          set -x
+          cd $GITHUB_WORKSPACE/calcom-src
+          git rev-parse HEAD
+          echo "=== C3 heavy _router create (authedProcedure) ==="; cat packages/trpc/server/routers/viewer/eventTypes/heavy/_router.ts
+          echo "=== C3 create.handler stub + org gate + team gate ==="; sed -n '1,20p;60,80p;103,128p;149,167p' packages/trpc/server/routers/viewer/eventTypes/heavy/create.handler.ts
+          echo "=== C3 EventTypeRepository.create ==="; sed -n '100,162p' packages/features/eventtypes/repositories/eventTypeRepository.ts
+          echo "=== C4 publicViewer event.handler -> EventRepository ==="; cat packages/trpc/server/routers/publicViewer/event.handler.ts; cat packages/features/eventtypes/repositories/EventRepository.ts
+          echo "=== C4 getPublicEvent stub + userSelect(no email) + canView gate ==="; sed -n '28,68p' packages/features/eventtypes/lib/getPublicEvent.ts; sed -n '542,565p' packages/features/eventtypes/lib/getPublicEvent.ts
+          echo "=== C4 subsetOfUsers return ==="; sed -n '566,585p' packages/features/eventtypes/lib/getPublicEvent.ts
+          node --version
+          corepack enable && corepack prepare yarn@4.12.0 --activate && yarn --version
+      - name: Copy targeted test into calcom tree
+        run: |
+          set -x
+          cp $GITHUB_WORKSPACE/audit/agent200-calcom/agent200-calcom-c3c4.test.ts calcom-src/packages/trpc/server/routers/viewer/eventTypes/__tests__/agent200-calcom-c3c4.test.ts
+          ls -l calcom-src/packages/trpc/server/routers/viewer/eventTypes/__tests__/agent200-calcom-c3c4.test.ts
+      - name: Install (yarn 4, postinstall runs prisma generate)
+        working-directory: calcom-src
+        env:
+          HUSKY: "0"
+          DATABASE_URL: "postgresql://user:pass@localhost:5432/calcom"
+          CI: "true"
+        run: |
+          corepack enable && corepack prepare yarn@4.12.0 --activate
+          yarn --version; node --version
+          yarn install --immutable 2>&1 | tee /tmp/yarn-install.log; rc=${PIPESTATUS[0]}; echo "yarn_rc=$rc"; exit $rc
+      - name: Run ONE targeted vitest file
+        working-directory: calcom-src
+        env:
+          HUSKY: "0"
+          DATABASE_URL: "postgresql://user:pass@localhost:5432/calcom"
+          TZ: "UTC"
+        run: |
+          set -x
+          yarn vitest run packages/trpc/server/routers/viewer/eventTypes/__tests__/agent200-calcom-c3c4.test.ts --reporter=verbose 2>&1 | tee /tmp/agent200-vitest.log; rc=${PIPESTATUS[0]}
+          echo "vitest_rc=$rc"
+          echo "=== booleans file ==="; cat agent200-booleans.json 2>/dev/null || echo "booleans_file=missing"
+          cp -f agent200-booleans.json /tmp/agent200-booleans.json 2>/dev/null || true
+          exit $rc
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent200-calcom-logs
+          path: |
+            /tmp/agent200-vitest.log
+            /tmp/yarn-install.log
+            /tmp/agent200-booleans.json
+          retention-days: 7
+          if-no-files-found: ignore
