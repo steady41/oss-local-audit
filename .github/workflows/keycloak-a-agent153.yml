@@ -1,0 +1,50 @@
+name: keycloak-a-agent153-verify
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout keycloak at 8e7f0ca
+        uses: actions/checkout@v4
+        with:
+          repository: keycloak/keycloak
+          ref: 8e7f0ca5fe7ff65e724d0ac5ce2cd1a0d2ecefdc
+          path: keycloak
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Show versions and sibling control citations
+        run: |
+          java -version 2>&1 | head -5
+          mvn -version 2>&1 | head -5
+          grep -n "java.server.minimum.version" keycloak/pom.xml | head -3
+          echo "--- StandardTokenExchangeProvider validateAudience/getRequestedScope (expect NO canExchangeTo, scope as-is) ---"
+          sed -n '231,280p' keycloak/services/src/main/java/org/keycloak/protocol/oidc/tokenexchange/StandardTokenExchangeProvider.java
+          echo "--- grep canExchangeTo in Standard (expect none) ---"
+          grep -n "canExchangeTo\|AdminPermissions" keycloak/services/src/main/java/org/keycloak/protocol/oidc/tokenexchange/StandardTokenExchangeProvider.java || echo "ZZAGENT153 no canExchangeTo/AdminPermissions in Standard provider"
+          echo "--- CONTROL V1 validateAudience canExchangeTo + getRequestedScope intersection ---"
+          sed -n '226,263p' keycloak/services/src/main/java/org/keycloak/protocol/oidc/tokenexchange/V1TokenExchangeProvider.java
+          sed -n '270,304p' keycloak/services/src/main/java/org/keycloak/protocol/oidc/tokenexchange/V1TokenExchangeProvider.java
+          echo "--- CONTROL ClientPermissionsV2 canExchangeTo always false ---"
+          sed -n '144,150p' keycloak/services/src/main/java/org/keycloak/services/resources/admin/fgap/ClientPermissionsV2.java
+      - name: Drop in agent153 unit test
+        run: |
+          mkdir -p keycloak/services/src/test/java/org/keycloak/protocol/oidc/tokenexchange
+          cp harnesses/agent153-keycloak/StandardTokenExchangeAgent153Test.java keycloak/services/src/test/java/org/keycloak/protocol/oidc/tokenexchange/StandardTokenExchangeAgent153Test.java
+          ls -l keycloak/services/src/test/java/org/keycloak/protocol/oidc/tokenexchange/
+      - name: Run agent153 test plus sanity existing test
+        working-directory: keycloak
+        run: |
+          mvn test -pl services -am -Dtest=org.keycloak.protocol.oidc.tokenexchange.StandardTokenExchangeAgent153Test,org.keycloak.protocol.oidc.tokenexchange.DelegationChainTest -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.check.skip=true -Dspotless.apply.skip=true -Dcheckstyle.skip=true 2>&1 | tee /tmp/agent153-mvn.log; echo "MVN_EXIT:${PIPESTATUS[0]}"
+          grep -E "ZZAGENT153|target_token_issued|scope_passthrough|Tests run:|BUILD" /tmp/agent153-mvn.log | head -c 4000 || true
+          tail -c 4000 /tmp/agent153-mvn.log || true
