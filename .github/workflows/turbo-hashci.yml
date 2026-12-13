@@ -1,0 +1,92 @@
+name: turbo-hashci
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  turbo-hashci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TURBO_VERSION: "2.11.14"
+      TURBO_ASSET: "turbo-2.11.14-x86_64-unknown-linux-musl.tar.gz"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download turbo 2.11.14 linux from GitHub releases (verify + record sha256prefix)
+        run: |
+          set -euo pipefail
+          mkdir -p outputs-turbo-hash "$RUNNER_TEMP/turbo-bin"
+          base="https://github.com/vercel/turborepo/releases/download/v${TURBO_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/$TURBO_ASSET" "$base/$TURBO_ASSET"
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" "$base/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep " $TURBO_ASSET\$" SHA256SUMS | sha256sum -c -)
+          tar_sha=$(sha256sum "$RUNNER_TEMP/$TURBO_ASSET" | cut -d' ' -f1)
+          echo "turbo tar.gz sha256_prefix=${tar_sha:0:12} full=${tar_sha}" | tee outputs-turbo-hash/turbo-sha.txt
+          tar -xzf "$RUNNER_TEMP/$TURBO_ASSET" -C "$RUNNER_TEMP/turbo-bin"
+          BIN=$(find "$RUNNER_TEMP/turbo-bin" -type f -name turbo | head -n1)
+          test -n "$BIN" || { echo "turbo binary not found in tarball:"; find "$RUNNER_TEMP/turbo-bin" | head -50; exit 1; }
+          chmod +x "$BIN"
+          bin_sha=$(sha256sum "$BIN" | cut -d' ' -f1)
+          echo "turbo binary sha256_prefix=${bin_sha:0:12} version=$($BIN --version | head -1)" | tee -a outputs-turbo-hash/turbo-sha.txt
+          echo "TURBO_BIN=$BIN" >> "$GITHUB_ENV"
+          {
+            echo "### turbo 2.11.14 (hashci)"
+            echo "- tar.gz sha256[:12]: \`${tar_sha:0:12}\`"
+            echo "- binary sha256[:12]: \`${bin_sha:0:12}\`"
+            echo "- version: \`$($BIN --version | head -1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Probe (tests-turbo-hash/probe_hash.py, mock on 127.0.0.1 inside it):
+      # fixture = HP2 tests-turbo fixture + build env:["TESTVAR"] + input.txt.
+      # Runs A baseline / B other temp dir / C token+team changed /
+      # D input.txt changed / E TESTVAR value changed. Full task hashes are
+      # compared in memory only; logs carry hash prefixes (12 hex) and
+      # token/testvar lengths, never values.
+      - name: Run task-hash determinism probe (mock loopback server inside probe_hash.py)
+        env:
+          TURBO_HASHCI_WORK: ${{ runner.temp }}/turbo-hashci-work
+          TURBO_HASHCI_OUT: ${{ github.workspace }}/outputs-turbo-hash
+        run: |
+          mkdir -p outputs-turbo-hash
+          python3 tests-turbo-hash/probe_hash.py 2>&1 | tee outputs-turbo-hash/probe.log
+          rc=${PIPESTATUS[0]}
+          echo "probe_rc=$rc" | tee -a outputs-turbo-hash/probe.log
+          exit "$rc"
+
+      - name: Step summary verdicts
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
+          import json, pathlib
+          p = pathlib.Path("outputs-turbo-hash/run.json")
+          print("### turbo-hashci verdicts (CI) — hash learnability for public fixture, no prod claim")
+          if not p.exists():
+              print("- run.json missing (probe did not complete; see probe.log artifact)")
+          else:
+              d = json.load(open(p))
+              v = d.get("verdict", {})
+              print(f"- fixture_info: `{d.get('fixture_info')}`")
+              print(f"- A captured: **{v.get('A_captured')}** prefix=`{v.get('hash_prefixes', {}).get('A_baseline')}`")
+              print(f"- (2) B other temp dir == A: **{v.get('B_eq_A_other_dir_same_inputs')}** prefix=`{v.get('hash_prefixes', {}).get('B_other_dir')}`")
+              print(f"- (3) C token/team changed == A (auth env not hashed): **{v.get('C_eq_A_auth_env_not_hashed')}** prefix=`{v.get('hash_prefixes', {}).get('C_auth_changed')}`")
+              print(f"- (4) D input.txt changed != A: **{v.get('D_ne_A_input_file_changed')}** prefix=`{v.get('hash_prefixes', {}).get('D_input_changed')}`")
+              print(f"- (5) E TESTVAR value changed != A: **{v.get('E_ne_A_hashed_env_value_changed')}** prefix=`{v.get('hash_prefixes', {}).get('E_env_changed')}`")
+              print(f"- all_rc0={v.get('all_rc0')} all_single_artifact_hash={v.get('all_runs_single_artifact_hash')} port_free={v.get('port_free_after_kill')}")
+              print("")
+              print("| scenario | rc | PUT hash[:12] | token_len | teamId_env | TESTVAR | input | isolated |")
+              print("|---|---|---|---|---|---|---|---|")
+              for name, ev in (d.get("scenarios") or {}).items():
+                  print(f"| {name} | {ev.get('rc')} | {ev.get('put_hash_prefix')} | {ev.get('token_len')} | {ev.get('teamId_env')} | {ev.get('testvar_label')}(len={ev.get('testvar_len')}) | {ev.get('input_label')} sha12={ev.get('input_sha12')} | {ev.get('isolated_variable')} |")
+          PY
+
+      - name: Upload logs (masked; hash prefixes + token/testvar lens only, never values)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turbo-hashci-logs
+          path: |
+            outputs-turbo-hash/run.json
+            outputs-turbo-hash/probe.log
+            outputs-turbo-hash/turbo-sha.txt
+          if-no-files-found: warn
