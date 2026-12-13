@@ -10,6 +10,8 @@ name: agent160-plane-top-verify
 # This workflow mirrors that with postgres+redis services on the runner.
 # No prod instances, no real secrets.
 on:
+  push:
+    branches: [agent160-plane]
   workflow_dispatch:
     inputs:
       plane_ref:
