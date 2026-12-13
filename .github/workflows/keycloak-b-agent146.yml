@@ -1,0 +1,48 @@
+name: keycloak-b-agent146-verify
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout keycloak at 8e7f0ca
+        uses: actions/checkout@v4
+        with:
+          repository: keycloak/keycloak
+          ref: 8e7f0ca5fe7ff65e724d0ac5ce2cd1a0d2ecefdc
+          path: keycloak
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Show versions and sibling control citations
+        run: |
+          java -version 2>&1 | head -5
+          mvn -version 2>&1 | head -5
+          grep -n "java.server.minimum.version" keycloak/pom.xml | head -3
+          echo "--- PermissionTicketService find/count/getFilters (expect no identity forcing) ---"
+          sed -n '185,260p' keycloak/services/src/main/java/org/keycloak/authorization/protection/permission/PermissionTicketService.java
+          echo "--- CONTROL ResourceService sibling forces owner ---"
+          sed -n '118,135p' keycloak/services/src/main/java/org/keycloak/authorization/protection/resource/ResourceService.java
+          echo "--- CONTROL UserManagedPermissionService findAll forces owner ---"
+          sed -n '145,155p' keycloak/services/src/main/java/org/keycloak/authorization/protection/policy/UserManagedPermissionService.java
+          echo "--- CONTROL account ResourcesService pending-requests forces REQUESTER ---"
+          sed -n '120,135p' keycloak/services/src/main/java/org/keycloak/services/resources/account/resources/ResourcesService.java
+      - name: Drop in agent146 unit test
+        run: |
+          cp harnesses/agent146-keycloak/PermissionTicketServiceAgent146Test.java keycloak/services/src/test/java/org/keycloak/authorization/protection/permission/PermissionTicketServiceAgent146Test.java
+          ls -l keycloak/services/src/test/java/org/keycloak/authorization/protection/permission/
+      - name: Run agent146 test plus sanity existing test
+        working-directory: keycloak
+        run: |
+          mvn test -pl services -am -Dtest=org.keycloak.authorization.protection.permission.PermissionTicketServiceAgent146Test,org.keycloak.broker.kubernetes.KubernetesUtilsTest -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false -Dspotless.check.skip=true -Dspotless.apply.skip=true -Dcheckstyle.skip=true 2>&1 | tee /tmp/agent146-mvn.log; echo "MVN_EXIT:${PIPESTATUS[0]}"
+          grep -E "ZZAGENT146|ticket_list_owner|other_owner|Tests run:|BUILD" /tmp/agent146-mvn.log | head -c 4000 || true
+          tail -c 4000 /tmp/agent146-mvn.log || true
