@@ -49,6 +49,17 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: zitadel-src/go.mod
+          cache: false
+
+      - name: Set up pnpm + Node (upstream generate prerequisites)
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Drop in agent121 C1 test and show versions
         run: |
@@ -57,6 +68,18 @@ jobs:
           git -C zitadel-src rev-parse HEAD
           go version
           head -5 zitadel-src/go.mod
+
+      # Fix iteration 1 (run 49099734505): pkg/grpc/* etc. are generated, not
+      # committed at 04f8441; upstream test-unit dependsOn generate. Mirror it.
+      - name: Install deps + generate stubs/assets/statik (upstream @zitadel/api:generate)
+        working-directory: zitadel-src
+        env:
+          NX_DAEMON: "false"
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee "$GITHUB_WORKSPACE/agent121-generate.log"
+          pnpm nx run @zitadel/api:generate 2>&1 | tee -a "$GITHUB_WORKSPACE/agent121-generate.log"
+          ls pkg/grpc | head -20
 
       - name: Sanity - existing AddUserGrant command tests
         working-directory: zitadel-src
@@ -85,6 +108,7 @@ jobs:
         with:
           name: agent121-zitadel-c1-logs
           path: |
+            agent121-generate.log
             agent121-sanity.log
             agent121-c1.log
           if-no-files-found: ignore
