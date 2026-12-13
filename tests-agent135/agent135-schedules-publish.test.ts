@@ -126,3 +126,81 @@ describe('Agent135 Ghost C2: schedules.publish frame', function () {
     assert.equal(allowed, true);
   });
 });
+
+// --- Timing/force guard inputs (post-scheduling), adapted from
+// ghost/test/unit/server/services/post-scheduling/post-scheduling.test.js
+// pattern: sinon.stub(api, 'posts').get(() => ({read, edit})) then
+// postScheduling.publish('posts', id, force, {id, context:{internal:true}}).
+// This checks only the guard inputs (published_at vs tolerance/force in
+// post-scheduling.js publishNow), not an HTTP publish.
+const moment = require('moment');
+const api = require('../../../../../core/server/api').endpoints;
+const postScheduling = require('../../../../../core/server/services/posts/post-scheduling');
+
+describe('Agent135 Ghost C2 timing guard inputs', function () {
+  afterEach(function () {
+    sinon.restore();
+  });
+
+  function stubReadEdit(publishedAtIso: string) {
+    const post: any = {
+      id: 'agent135-post-1',
+      status: 'scheduled',
+      published_at: publishedAtIso,
+      updated_at: moment().toISOString(true),
+    };
+    const read = sinon.stub().resolves({ posts: [post] });
+    const edit = sinon.stub().resolves({ posts: [{ ...post, status: 'published' }] });
+    (sinon.stub as any)(api, 'posts').get(() => ({ read, edit }));
+    return { post, read, edit };
+  }
+
+  it('T+60min force=true -> NO_OP, edit not called (future beyond 5min tolerance)', async function () {
+    const { edit } = stubReadEdit(moment().add(60, 'minutes').toISOString(true));
+    const result: any = await postScheduling.publish('posts', 'agent135-post-1', true, {
+      id: 'agent135-post-1',
+      context: { internal: true },
+    });
+    console.log(`AGENT135-TIMING future60-force scheduledResource=${result.scheduledResource}`);
+    assert.equal(result.scheduledResource, null);
+    sinon.assert.notCalled(edit);
+  });
+
+  it('T-30min force=false -> NotFound (past beyond tolerance, no force)', async function () {
+    const { edit } = stubReadEdit(moment().subtract(30, 'minutes').toISOString(true));
+    let errType = '';
+    try {
+      await postScheduling.publish('posts', 'agent135-post-1', false, {
+        id: 'agent135-post-1',
+        context: { internal: true },
+      });
+    } catch (err: any) {
+      errType = err.errorType;
+    }
+    console.log(`AGENT135-TIMING past30-noforce errorType=${errType}`);
+    assert.equal(errType, 'NotFoundError');
+    sinon.assert.notCalled(edit);
+  });
+
+  it('T-30min force=true -> publishes (past-schedule with force, after frame allows)', async function () {
+    const { edit } = stubReadEdit(moment().subtract(30, 'minutes').toISOString(true));
+    const result: any = await postScheduling.publish('posts', 'agent135-post-1', true, {
+      id: 'agent135-post-1',
+      context: { internal: true },
+    });
+    console.log(`AGENT135-TIMING past30-force status=${result.scheduledResource && result.scheduledResource.status}`);
+    assert.equal(result.scheduledResource.status, 'published');
+    sinon.assert.calledOnce(edit);
+  });
+
+  it('T+3min force=false -> publishes early within 5min tolerance', async function () {
+    const { edit } = stubReadEdit(moment().add(3, 'minutes').toISOString(true));
+    const result: any = await postScheduling.publish('posts', 'agent135-post-1', false, {
+      id: 'agent135-post-1',
+      context: { internal: true },
+    });
+    console.log(`AGENT135-TIMING future3-noforce status=${result.scheduledResource && result.scheduledResource.status}`);
+    assert.equal(result.scheduledResource.status, 'published');
+    sinon.assert.calledOnce(edit);
+  });
+});
