@@ -1,0 +1,137 @@
+name: agent217-twenty-c4b-verify
+
+# LOCAL OSS AUDIT verification only (agent217 TWENTY-C4B, from agent162 §C4b):
+# navigation-menu-item service findById (:102-129) / resolver (:96-106) READ
+# policy flags [] lacks the userWorkspaceId filter that findAll (:79-91) and
+# update/delete (NavigationMenuItemAccessService) enforce; a same-workspace
+# member knowing the UUID can read another user's favorite metadata.
+# LOW impact: same-workspace only, UUID required, metadata-only, no write.
+# Unit level: real NavigationMenuItemService + real
+# NavigationMenuItemAccessService from a fresh twentyhq/twenty checkout,
+# flat-entity cache mocked to return the victim favorite row (fixture
+# marker ZZMARKER217 in fixture name only). Resolver/guard layer not
+# executed (labelled boundary in the spec header).
+# Deviation note: assignment said "pnpm install filtered per upstream CI";
+# upstream @9eaf59b is Yarn 4 (packageManager yarn@4.18.1, yarn.lock,
+# .github/workflows/ci-server.yaml yarn-install action with
+# enableHardenedMode/enableScripts false + `yarn --immutable
+# --check-cache`, node from .nvmrc). pnpm would ignore yarn.lock
+# resolutions/.yarn/patches, so this workflow follows upstream CI (yarn).
+on:
+  workflow_dispatch:
+    inputs:
+      twenty_ref:
+        description: "Twenty ref to check out"
+        required: true
+        default: "9eaf59b93b770d999bfb4e65e68791ef22ac349f"
+  push:
+    branches: [agent217-twenty]
+    paths:
+      - .github/workflows/agent217-twenty.yml
+      - tests-twenty-c4b/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent217-twenty-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TWENTY_REF: ${{ inputs.twenty_ref || '9eaf59b93b770d999bfb4e65e68791ef22ac349f' }}
+
+jobs:
+  c4b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout twentyhq/twenty @ ref (into twenty-src only)
+        uses: actions/checkout@v4
+        with:
+          repository: twentyhq/twenty
+          ref: ${{ env.TWENTY_REF }}
+          path: twenty-src
+          persist-credentials: false
+
+      - name: Record upstream ref + resolver/service shape (static, labelled)
+        working-directory: twenty-src
+        run: |
+          set -e
+          git rev-parse HEAD | tee "$GITHUB_WORKSPACE/agent217-ref.log"
+          S=packages/twenty-server/src/engine/metadata-modules/navigation-menu-item
+          grep -n "requiredPermissionFlags" $S/constants/navigation-menu-item-read-access-policy.constant.ts | tee -a "$GITHUB_WORKSPACE/agent217-ref.log" || true
+          sed -n '96,106p' $S/navigation-menu-item.resolver.ts | tee -a "$GITHUB_WORKSPACE/agent217-ref.log"
+          sed -n '102,129p' $S/navigation-menu-item.service.ts | tee -a "$GITHUB_WORKSPACE/agent217-ref.log" | head -n 5
+          # Static boolean: resolver navigationMenuItem method has no userWorkspaceId arg (count, no values).
+          n=$(sed -n '/async navigationMenuItem(/,/^  }/p' $S/navigation-menu-item.resolver.ts | grep -c userWorkspaceId || true)
+          echo "resolver_navigationMenuItem_userWorkspaceId_refs=$n" >> "$GITHUB_WORKSPACE/agent217-ref.log"
+
+      - name: Set up Node (upstream .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: twenty-src/.nvmrc
+
+      - name: Install dependencies (upstream yarn-install action, yarn.lock)
+        working-directory: twenty-src
+        run: |
+          set -e
+          corepack enable || true
+          node -v; yarn -v || corepack yarn -v
+          yarn config set enableHardenedMode true
+          yarn config set enableScripts false
+          yarn --immutable --check-cache
+
+      - name: Build workspace deps (upstream twenty-server:test dependsOn ^build + twenty-ui:build)
+        working-directory: twenty-src
+        run: |
+          set -e
+          npx nx run-many -t build -p twenty-shared,twenty-emails,twenty-client-sdk,twenty-ui
+
+      - name: Place agent217 spec into upstream tree
+        run: |
+          set -e
+          D=twenty-src/packages/twenty-server/src/engine/metadata-modules/navigation-menu-item/services/__tests__
+          mkdir -p "$D"
+          cp tests-twenty-c4b/agent217-twenty-c4b.spec.ts "$D/agent217-twenty-c4b.spec.ts"
+          ls -l "$D/agent217-twenty-c4b.spec.ts"
+
+      - name: Run existing navigation-menu-item tests (sanity, upstream)
+        working-directory: twenty-src/packages/twenty-server
+        run: |
+          set -o pipefail
+          CI= npx jest --config ./jest.config.mjs --silent=false --runInBand \
+            src/engine/metadata-modules/navigation-menu-item/utils/__tests__/ \
+            src/engine/metadata-modules/flat-navigation-menu-item/utils/__tests__/ \
+            src/engine/metadata-modules/flat-navigation-menu-item/validators/utils/__tests__/ \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent217-sanity.log"
+
+      - name: Run agent217 C4b test
+        working-directory: twenty-src/packages/twenty-server
+        run: |
+          set -o pipefail
+          CI= npx jest --config ./jest.config.mjs --silent=false --runInBand \
+            src/engine/metadata-modules/navigation-menu-item/services/__tests__/agent217-twenty-c4b.spec.ts \
+            2>&1 | tee "$GITHUB_WORKSPACE/agent217-c4b.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent217 twenty C4b"
+            grep -h "AGENT217_RESULTS" agent217-c4b.log || echo "AGENT217_RESULTS not found (see log)"
+            grep -h "resolver_navigationMenuItem_userWorkspaceId_refs" agent217-ref.log || true
+            grep -hE "^(Test Suites|Tests):" agent217-sanity.log agent217-c4b.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs + ref record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent217-twenty-log
+          path: |
+            agent217-ref.log
+            agent217-sanity.log
+            agent217-c4b.log
+          if-no-files-found: ignore
