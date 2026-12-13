@@ -21,7 +21,10 @@ loc_of(){ # headersfile -> Location or meta-refresh url from bodyfile $2
 abs_url(){ case "$1" in http*) echo "$1";; /*) echo "$BASE$1";; *) echo "$BASE/$1";; esac; }
 
 # --- start php built-in server (docroot = mantis checkout) ---
-( cd "$SRC_DIR" && nohup php -S 127.0.0.1:8080 >"$WORK/server.log" 2>&1 & echo $! > "$WORK/server.pid" )
+curl(){ command curl --max-time 60 "$@"; }
+export -f curl 2>/dev/null || true
+( cd "$SRC_DIR" && setsid nohup php -S 127.0.0.1:8080 </dev/null >"$WORK/server.log" 2>&1 & echo $! > "$WORK/server.pid" )
+trap '[ -f "$WORK/server.pid" ] && kill "$(cat "$WORK/server.pid" 2>/dev/null)" 2>/dev/null; true' EXIT
 for i in $(seq 1 30); do curl -s -o /dev/null "$BASE/login_page.php" && break; sleep 1; done
 note "server_up_try_done"
 
@@ -126,6 +129,7 @@ if [ "${post_dst:-0}" -ge 1 ] 2>/dev/null; then res "AGENT152_IMPORTED=yes"; els
 curl -s -c "$JAR" -b "$JAR" -o "$WORK/dst2.html" "$BASE/manage_proj_edit_page.php?project_id=$DST_ID"
 if grep -q "victim152" "$WORK/dst2.html"; then res "AGENT152_VICTIM_VISIBLE_ON_DST_PAGE=yes"; else res "AGENT152_VICTIM_VISIBLE_ON_DST_PAGE=no"; fi
 
+[ -f "$WORK/server.pid" ] && kill "$(cat "$WORK/server.pid")" 2>/dev/null; sleep 1; exec </dev/null
 awk '{print}' "$WORK/log.txt" | grep -vE "token=|password" || true
 cat "$RESULTS"
 # evidence copy (no secrets: results + log only)
