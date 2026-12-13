@@ -1,0 +1,107 @@
+name: agent205-wekan-c2-verify
+
+# Agent205 WEKAN-C2 (agent187 SS C2): searchUsers(query, boardId)
+# (server/models/users.js:3555-3633) requires only logged-in + active
+# membership of the named board (any role incl. read-only), then searches
+# username/profile.fullname/emails.address instance-wide and returns
+# sanitizeUserForSearch output incl. emails.address, sliced to 5. It never
+# calls canInviteToBoard/roleMayInvite -- the invite-role gate every actual
+# invite path enforces (default allowed roles board-admin/normal,
+# models/inviteToBoardRolesSettings.js). Org/team restriction is off by
+# default (server/lib/orgTeamRestriction.js boardMemberRestriction({})).
+# Harness (reused from agent202-wekan, proven node pattern at wekan@8e2364a):
+#  - package.json "test:unit:node": node tests/run-node-suites.cjs, which
+#    discovers tests/*.test.cjs incl. invitationBoardPermission -- the suite
+#    pinning canInviteToBoard pure logic. Full `meteor test` is upstream's
+#    disabled playwright job, not used here (same boundary call as agent202).
+#  - The added agent205 suite executes the REAL registered searchUsers
+#    method + REAL sanitizeUserForSearch + REAL boardMemberRestriction
+#    extracted from upstream source via vm, with ReactiveCache stubs
+#    mirroring ReactiveCacheServer (Meteor.userAsync invocation user;
+#    Users.find $or-regex selector + inclusive fields projection + limit).
+#    DDPRateLimiter 20/10s on searchUsers is code-inspected, not exercised.
+#    Boundary: method-level, NOT full Meteor+Mongo+DDP runtime.
+# Fixture: read-only attacker on board X; victim instance user NOT on X with
+# ZZMARKER205 in emails.address only. Booleans/counts only in logs.
+# No prod, no secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      wekan_ref:
+        description: "wekan ref to check out"
+        required: true
+        default: "8e2364a6e93a9f3d60cb73f0b1136c10acc10bc5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent205-wekan-c2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout wekan ref into wekan-src
+        uses: actions/checkout@v4
+        with:
+          repository: wekan/wekan
+          ref: ${{ inputs.wekan_ref }}
+          path: wekan-src
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Show upstream ref and versions and upstream test scripts
+        working-directory: wekan-src
+        run: |
+          git rev-parse HEAD
+          node --version
+          python3 -c "import json; s=json.load(open('package.json'))['scripts']; print('test='+s.get('test','')); print('test:unit:node='+s.get('test:unit:node',''))"
+          ls tests/invitationBoardPermission.test.cjs tests/run-node-suites.cjs server/models/users.js server/lib/orgTeamRestriction.js models/lib/invitationBoardPermission.js models/inviteToBoardRolesSettings.js
+
+      - name: Run upstream invitationBoardPermission node suite sanity
+        working-directory: wekan-src
+        run: |
+          set -o pipefail
+          node tests/run-node-suites.cjs invitationBoardPermission 2>&1 | tee "$GITHUB_WORKSPACE/agent205-upstream.log"
+
+      - name: Drop in agent205 C2 test
+        run: |
+          cp tests-wekan-c2/agent205WekanC2.test.cjs wekan-src/tests/agent205WekanC2.test.cjs
+          git -C wekan-src status --short | head -20
+
+      - name: Run agent205 C2 test
+        working-directory: wekan-src
+        run: |
+          set -o pipefail
+          node tests/agent205WekanC2.test.cjs 2>&1 | tee "$GITHUB_WORKSPACE/agent205-c2.log"
+          node tests/run-node-suites.cjs agent205WekanC2 2>&1 | tee -a "$GITHUB_WORKSPACE/agent205-c2.log"
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent205 wekan C2"
+            grep -h "AGENT205_RESULTS" agent205-c2.log || echo "AGENT205_RESULTS not found (see log)"
+            grep -h "AGENT205_CONFIRMED" agent205-c2.log || true
+            grep -hE "node suites:.*failed" agent205-upstream.log agent205-c2.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent205-wekan-c2-log
+          path: |
+            agent205-upstream.log
+            agent205-c2.log
+          if-no-files-found: ignore
