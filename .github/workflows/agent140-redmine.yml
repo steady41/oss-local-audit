@@ -1,0 +1,109 @@
+name: agent140-redmine-verify
+
+# Agent140 REDMINE-TOP-VERIFY (LOCAL OSS audit, CI only, skill section 2c).
+# Target: redmine/redmine @ f04b986033d5c8fb667a82a9b84dc6d4dbcb59ca
+# Hypothesis: nested POST /issues/<privateId>/time_entries (no
+# time_entry[issue_id]) by user with log_time on a public project but no
+# visibility of a private issue creates a TimeEntry, bypassing the
+# safe_attributes visibility check that blocks the generic route.
+# No prod, no secrets in repo/logs; test DB is ephemeral sqlite3 in-runner.
+# Upstream CI (.github/workflows/tests.yml @ f04b986) matrix includes
+# ruby 3.3 + sqlite3 (no DB service needed for sqlite3); we pick that combo
+# and run db:migrate only (skipping upstream SCM fixture setup, unneeded here).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent140-redmine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout redmine/redmine @ f04b986
+        uses: actions/checkout@v4
+        with:
+          repository: redmine/redmine
+          ref: f04b986033d5c8fb667a82a9b84dc6d4dbcb59ca
+          path: redmine-src
+          persist-credentials: false
+
+      - name: Drop in agent140 functional test (into redmine checkout only)
+        run: |
+          cp tests-redmine-agent140/agent140_timelog_controller_test.rb redmine-src/test/functional/agent140_timelog_controller_test.rb
+          git -C redmine-src rev-parse HEAD
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential libsqlite3-dev libxml2-dev libxslt1-dev imagemagick ghostscript
+
+      - name: Set up Ruby 3.3
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
+      - name: Install gems
+        working-directory: redmine-src
+        run: |
+          gem install bundler --no-document
+          bundle install --jobs 4 --retry 3 2>&1 | tee "$GITHUB_WORKSPACE/agent140-bundle.log"
+          bundle --version; ruby --version
+
+      - name: Prepare sqlite3 test database (upstream sqlite3 config)
+        working-directory: redmine-src
+        run: |
+          cat > config/database.yml <<'EOF'
+          test:
+            adapter: sqlite3
+            database: db/test.sqlite3
+          EOF
+          RAILS_ENV=test bundle exec rake db:create db:migrate 2>&1 | tee "$GITHUB_WORKSPACE/agent140-db.log"
+
+      - name: Sanity - existing timelog examples
+        working-directory: redmine-src
+        run: |
+          set -o pipefail
+          bin/rails test test/functional/timelog_controller_test.rb \
+            -n "/test_create_on_issue_that_is_not_visible_should_not_disclose_subject|test_post_create$/" \
+            -v 2>&1 | tee "$GITHUB_WORKSPACE/agent140-sanity.log"
+
+      - name: Agent140 nested-route test
+        working-directory: redmine-src
+        run: |
+          set +e
+          bin/rails test test/functional/agent140_timelog_controller_test.rb -v 2>&1 | tee "$GITHUB_WORKSPACE/agent140-test.log"
+          echo "AGENT140_TEST_EXIT=${PIPESTATUS[0]}" | tee "$GITHUB_WORKSPACE/agent140-exit.txt"
+          grep -E "AGENT140_|runs,|Failure:|Error:" "$GITHUB_WORKSPACE/agent140-test.log" | head -n 50 || true
+
+      - name: Job summary (statuses/counts only, no secrets)
+        if: always()
+        run: |
+          {
+            echo "## agent140 redmine timelog nested-route verify"
+            echo "- redmine: f04b986033d5c8fb667a82a9b84dc6d4dbcb59ca (ruby 3.3, sqlite3)"
+            echo '```'
+            grep -hE "AGENT140_|runs,|Failure:|Error:" agent140-test.log agent140-exit.txt 2>/dev/null | head -n 80 || true
+            grep -hE "runs,|Failure:|Error:" agent140-sanity.log 2>/dev/null | head -n 20 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload scrubbed evidence logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent140-redmine-evidence
+          path: |
+            agent140-test.log
+            agent140-sanity.log
+            agent140-exit.txt
+            agent140-bundle.log
+            agent140-db.log
+          if-no-files-found: ignore
