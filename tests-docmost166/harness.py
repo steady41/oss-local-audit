@@ -29,6 +29,7 @@ R = {
     "writer_create_page_pass": False,
     "writer_create_comment_pass": False,
     "allow_viewer_comments_pass": False,
+    "spaces_update_allow_viewer_status": 0,
     "reader_update_others_denied": False,
     "reader_delete_others_denied": False,
     "reader_resolve_others_status_200": False,
@@ -176,7 +177,24 @@ def main():
 
     st, _ = owner.post("/spaces/update",
                        {"spaceId": space_id, "allowViewerComments": True})
-    R["allow_viewer_comments_pass"] = st in (200, 201)
+    R["spaces_update_allow_viewer_status"] = st
+    # OSS self-hosted: enabling allowViewerComments via API is EE-license
+    # gated (space.service Feature.VIEWER_COMMENTS via LicenseCheckService,
+    # EE module absent => always false). The comment paths trust the DB
+    # setting with no license re-check, so set the exact JSON shape that
+    # SpaceRepo.updateCommentSettings writes, simulating a licensed
+    # workspace that enabled it, and verify by DB readback.
+    psql("UPDATE spaces SET settings = COALESCE(settings, '{}'::jsonb) "
+         "|| '{\"comments\":{\"allowViewerComments\":true}}'::jsonb "
+         f"WHERE id = '{esc(space_id)}';")
+    row = q1("SELECT coalesce(settings->'comments'->>'allowViewerComments','') "
+             f"FROM spaces WHERE id = '{esc(space_id)}';")
+    R["allow_viewer_comments_pass"] = bool(row) and row.strip() == "true"
+    if not R["allow_viewer_comments_pass"]:
+        R["setup_pass"] = False
+        R["error_stage"] = "allow_viewer_comments_db"
+        emit_final()
+        return 0
 
     st1, _ = owner.post("/spaces/members/add", {
         "spaceId": space_id, "role": "writer",
