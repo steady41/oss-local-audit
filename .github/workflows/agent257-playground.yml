@@ -1,0 +1,92 @@
+name: agent257-playground-p2-verify
+
+# Agent257 PLAYGROUND-P2-VERIFY (Agent236 P2):
+# CORS-proxy deployment rate limiter fails open on invalid/spoofed XFF
+# (cors-proxy-config.php:181-187 returns false, caller cors-proxy.php:55-56
+# ignores it). Real-function subprocess probes for invalid/fallback branches
+# plus a labelled tmp-file replication of the SQL token-bucket branch
+# (valid-IP counting needs MySQL; see harness-p2.php header).
+# Booleans only; no external fetch (subprocess DB attempt is 127.0.0.1 only);
+# NO prod playground requests.
+# Deployment-edge caveat: prod edge may overwrite XFF (see notes).
+on:
+  push:
+    branches: [agent247-playground]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent257-playground-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_SHA: ab6b099fde91e81bf84c7f667f9aec7260ae6a71
+
+jobs:
+  playground-p2-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout WordPress/wordpress-playground@ab6b099 (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: WordPress/wordpress-playground
+          ref: ab6b099fde91e81bf84c7f667f9aec7260ae6a71
+          path: playground-src
+          sparse-checkout: |
+            packages/playground/php-cors-proxy
+            packages/playground/php-cors-proxy-deployment
+            packages/playground/website-deployment
+          persist-credentials: false
+
+      - name: Ensure upstream files present (fallback sparse fetch)
+        run: |
+          if [ ! -f playground-src/packages/playground/php-cors-proxy-deployment/cors-proxy-config.php ] || [ ! -f playground-src/packages/playground/website-deployment/cors-proxy-config.php ] || [ ! -f playground-src/packages/playground/php-cors-proxy/cors-proxy.php ]; then
+            rm -rf playground-src
+            git clone --depth 1 --filter=blob:none --sparse https://github.com/WordPress/wordpress-playground.git playground-src
+            git -C playground-src sparse-checkout set packages/playground/php-cors-proxy packages/playground/php-cors-proxy-deployment packages/playground/website-deployment
+            git -C playground-src fetch --depth 1 origin ${{ env.UPSTREAM_SHA }}
+            git -C playground-src checkout FETCH_HEAD
+          fi
+          git -C playground-src rev-parse HEAD || true
+          ls -l playground-src/packages/playground/php-cors-proxy-deployment/cors-proxy-config.php playground-src/packages/playground/website-deployment/cors-proxy-config.php playground-src/packages/playground/php-cors-proxy/cors-proxy.php
+          grep -n "FILTER_VALIDATE_IP\|playground_cors_proxy_maybe_rate_limit\|HTTP_X_FORWARDED_FOR" playground-src/packages/playground/php-cors-proxy-deployment/cors-proxy-config.php playground-src/packages/playground/php-cors-proxy/cors-proxy.php || true
+          sha256sum playground-src/packages/playground/php-cors-proxy-deployment/cors-proxy-config.php playground-src/packages/playground/website-deployment/cors-proxy-config.php || true
+
+      - name: Setup PHP 8.4 (per repo modern PHP; Agent236 local PHP 8.4)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mysqli, curl
+
+      - name: Run Agent257 P2 harness (localhost only, booleans only)
+        run: |
+          set -uo pipefail
+          php -v | head -n 2
+          php -m | grep -i mysqli || true
+          php tests-agent257-playground/harness-p2.php \
+            playground-src/packages/playground/php-cors-proxy-deployment/cors-proxy-config.php \
+            playground-src/packages/playground/website-deployment/cors-proxy-config.php \
+            playground-src/packages/playground/php-cors-proxy/cors-proxy.php \
+            tests-agent257-playground/subprocess-real.php 2>&1 | tee agent257-p2.log
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent257 playground P2"
+            grep -h "AGENT257_RESULT" agent257-p2.log || echo "AGENT257_RESULT logs missing"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload harness logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent257-playground-p2-logs
+          path: |
+            agent257-p2.log
+          if-no-files-found: ignore
