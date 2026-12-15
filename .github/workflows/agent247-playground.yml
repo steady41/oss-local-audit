@@ -1,0 +1,107 @@
+name: agent247-playground-verify
+
+# Agent247 PLAYGROUND-C1C4-VERIFY (Agent236 P1+P4):
+# P1 CORS-proxy string-only self-target check (cors-proxy-functions.php:54-61).
+# P4 plugin-proxy raw repo/pr spliced into GitHub API URLs vs hardened route.
+# Standalone PHP harnesses only; localhost fixtures only; no prod
+# playground requests; url_validate_and_resolve performs no fetch.
+# Deployment-edge caveat: prod edge may overwrite Host/XFF (see notes).
+on:
+  push:
+    branches: [agent247-playground]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent247-playground-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_SHA: ab6b099fde91e81bf84c7f667f9aec7260ae6a71
+
+jobs:
+  playground-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout WordPress/wordpress-playground@ab6b099 (sparse)
+        uses: actions/checkout@v4
+        with:
+          repository: WordPress/wordpress-playground
+          ref: ab6b099fde91e81bf84c7f667f9aec7260ae6a71
+          path: playground-src
+          sparse-checkout: |
+            packages/playground/php-cors-proxy
+            packages/playground/website/public
+          persist-credentials: false
+
+      - name: Ensure upstream files present (fallback sparse fetch)
+        run: |
+          if [ ! -f playground-src/packages/playground/php-cors-proxy/cors-proxy-functions.php ] || [ ! -f playground-src/packages/playground/website/public/plugin-proxy.php ]; then
+            rm -rf playground-src
+            git clone --depth 1 --filter=blob:none --sparse https://github.com/WordPress/wordpress-playground.git playground-src
+            git -C playground-src sparse-checkout set packages/playground/php-cors-proxy packages/playground/website/public
+            git -C playground-src fetch --depth 1 origin ${{ env.UPSTREAM_SHA }}
+            git -C playground-src checkout FETCH_HEAD
+          fi
+          git -C playground-src rev-parse HEAD || true
+          ls -l playground-src/packages/playground/php-cors-proxy/cors-proxy-functions.php playground-src/packages/playground/website/public/plugin-proxy.php
+          grep -n "cannot target the CORS proxy" playground-src/packages/playground/php-cors-proxy/cors-proxy-functions.php || true
+          grep -n "api.github.com/repos" playground-src/packages/playground/website/public/plugin-proxy.php || true
+
+      - name: Setup PHP 8.4 (per repo modern PHP; Agent236 local PHP 8.4)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: curl
+
+      - name: Run Agent247 harness (localhost fixtures only, booleans only)
+        run: |
+          set -uo pipefail
+          sudo tee -a /etc/hosts >/dev/null <<'HOSTS'
+          127.0.0.1 zzagent247.local
+          93.184.216.34 example.com
+          HOSTS
+          php -v | head -n 2
+          php -S 127.0.0.1:8711 tests-agent247-playground/marker-router.php > agent247-php-fixture.log 2>&1 &
+          PHP_FIXTURE_PID=$!
+          python3 tests-agent247-playground/fixture-logger.py 8712 /tmp/agent247-fixture.log > agent247-py-fixture.log 2>&1 &
+          PY_FIXTURE_PID=$!
+          cleanup() { kill $PHP_FIXTURE_PID $PY_FIXTURE_PID 2>/dev/null || true; }
+          trap cleanup EXIT
+          marker_ok=false
+          for i in $(seq 1 20); do
+            if curl -s http://127.0.0.1:8711/marker | grep -q MARKER_OK; then marker_ok=true; break; fi
+            sleep 0.5
+          done
+          echo "AGENT247_RESULT P1_MARKER_REACHABLE=$marker_ok"
+          for i in $(seq 1 20); do
+            if curl -s http://127.0.0.1:8712/healthcheck >/dev/null 2>&1; then ok="py-fixture"; break; fi
+            sleep 0.5
+          done
+          php tests-agent247-playground/harness-p1.php playground-src/packages/playground/php-cors-proxy/cors-proxy-functions.php 2>&1 | tee agent247-p1.log
+          php tests-agent247-playground/harness-p4.php playground-src/packages/playground/website/public/plugin-proxy.php 8712 /tmp/agent247-fixture.log 2>&1 | tee agent247-p4.log
+
+      - name: Job summary (booleans only)
+        if: always()
+        run: |
+          {
+            echo "## agent247 playground"
+            grep -h "AGENT247_RESULT" agent247-p1.log agent247-p4.log || echo "AGENT247_RESULT logs missing"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload harness logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent247-playground-logs
+          path: |
+            agent247-p1.log
+            agent247-p4.log
+            agent247-php-fixture.log
+            agent247-py-fixture.log
+          if-no-files-found: ignore
